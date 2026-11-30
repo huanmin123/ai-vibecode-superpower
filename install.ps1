@@ -87,8 +87,8 @@ function ConvertFrom-PresetValue([string]$Value, [string]$Context) {
     $v = $Value.Trim()
     if ($v.StartsWith('[') -and $v.EndsWith(']')) {
         $inner = $v.Substring(1, $v.Length - 2).Trim()
-        if ($inner.Length -eq 0) { return @() }
-        return @($inner -split ',' | ForEach-Object { ConvertFrom-PresetScalar $_ "$Context item" })
+        if ($inner.Length -eq 0) { return ,@() }
+        return ,@($inner -split ',' | ForEach-Object { ConvertFrom-PresetScalar $_ "$Context item" })
     }
     return ConvertFrom-PresetScalar $Value $Context
 }

@@ -200,14 +200,16 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 ## 内置预设
 
-- `presets/glm/`：ZCode 6 个逻辑角色（与既有 `glm_5.3_flash_*` / `glm_5.4_*` 行为等价，另含界面设计角色），`model = local:glm_flash`，`review_high` / `review_max` / `design_high` 使用 `local:glm_main`；需在绑定文件 `[zcode]` 提供 `glm_flash` 与 `glm_main`。选择两组及以上时按 label 倍增为多组变体。不含 `[codex]` 小节——在 Codex 使用 GLM 需要用户先在 Codex 配置对应 model provider，属用户环境配置，仓库不代设。
-- `presets/gpt/`：Codex 13 角色（luna / terra / sol / astra 四档分工），不含 `[zcode]` 小节。
-- `presets/ds/`：ZCode 4 个逻辑角色，`model = local:ds_flash`（2 读 1 写，另含界面设计角色；复审/终审由 `ds_4.1_flash_max` 兼任，复审派发必须是全新实例且不信任写入实例的自述）；需在绑定文件 `[zcode]` 提供 `ds_flash`。选择两组及以上时按 label 倍增为多组变体。不含 `[codex]` 小节，理由同 glm。
+- `presets/glm/`：ZCode 7 个逻辑角色，`model = local:glm_flash`；`review_high`、`review_max` 和两个界面角色使用 `local:glm_main`。需在绑定文件 `[zcode]` 提供 `glm_flash` 与 `glm_main`。选择两组及以上时按 label 倍增为多组变体。不含 `[codex]` 小节——在 Codex 使用 GLM 需要用户先在 Codex 配置对应 model provider，属用户环境配置，仓库不代设。
+- `presets/gpt/`：Codex 14 个角色（luna / terra / sol / astra 四档分工），不含 `[zcode]` 小节。
+- `presets/ds/`：ZCode 5 个逻辑角色，共用 `local:ds_flash`。通用取证与写入使用原有三档，通用复审与终审由 `ds_4.1_flash_max` 的全新实例承担；界面定案与界面复审各有专门角色。需在绑定文件 `[zcode]` 提供 `ds_flash`。选择两组及以上时按 label 倍增为多组变体。不含 `[codex]` 小节，理由同 glm。
 - 新增模型方案：新增 `presets/<name>/` 并运行 `-UpdateRoleManifest`，不改代码；使用 `local:` 时在预设描述中注明所需 key。为使用 `local:` 的已有预设增加同逻辑模型的第二个 provider 只需在绑定文件加后缀键并重跑安装，不需要新增预设或更新 manifest。
 
 ### 界面设计角色
 
-三个内置预设共用[界面设计角色正文](bodies/design_high.md)。角色设为 `readonly = false`，以便使用宿主工具走查界面和截图。具体模型由各预设的 `design_high` 角色块指定。
+三个内置预设分别使用[界面设计定案](bodies/design_high.md)和[界面设计复审](bodies/design_review_high.md)两份共享正文。原 `design_high` 名称保留给定案，原先用它复审界面的委派改用同一预设的 `design_review_high`。两个角色沿用原设计角色的模型和推理档位。
+
+定案角色只读取主代理给出的项目规范、相近页面及组件，交付用户操作路径、目标视口和应观察的状态。ZCode 为它显式配置 `tools = ["Read"]`；Codex 渲染 `read-only` 配置，实际权限见上方宿主翻译规则。复审角色保留原有宿主工具，能在授权环境亲自操作、截图，按同一路径核对可见反馈。它只取证和报告，项目修改由实现者完成。主代理按任务选用角色，需要两阶段时使用独立实例。
 
 ## 运行时路由约定
 
