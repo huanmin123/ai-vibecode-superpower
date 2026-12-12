@@ -350,9 +350,9 @@ test('all fourteen gpt preset roles carry model routing fields', async () => {
     terra_max: { model: 'gpt-6.1-terra', effort: 'max', readonly: 'false' },
     sol_high: { model: 'gpt-6.2-sol', effort: 'deep' },
     sol_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh' },
-    astra_high: { model: 'gpt-6.2-astra', effort: 'deep' },
-    astra_xhigh: { model: 'gpt-6.2-astra', nativeEffort: 'xhigh' },
-    astra_max: { model: 'gpt-6.2-astra', effort: 'max' },
+    astra_high: { model: 'gpt-6.3-astra', effort: 'deep' },
+    astra_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh' },
+    astra_max: { model: 'gpt-6.3-astra', effort: 'max' },
     design_high: { model: 'gpt-6.2-sol', effort: 'deep', name: 'gpt_6.2_sol_design_high' },
     design_review_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' }
   };
