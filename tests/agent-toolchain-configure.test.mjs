@@ -144,9 +144,12 @@ test('powerShell driver keeps the interactive client prompt behind a tty guard',
   assert.doesNotMatch(text, /aoci/i);
 });
 
+async function hasPython3() {
+  return (await runResult('sh', ['-c', 'command -v python3'], {})).code === 0;
+}
+
 test('configure wires both clients (POSIX)', { skip: process.platform === 'win32' }, async (t) => {
-  const syntax = await runResult('sh', ['-c', 'command -v python3'], {});
-  if (syntax.code !== 0) return t.skip('python3 is unavailable');
+  if (!await hasPython3()) return t.skip('python3 is unavailable');
   const root = await mkdtemp(path.join(os.tmpdir(), 'agent-toolchain-posix-'));
   const project = path.join(root, 'target-project');
   try {
@@ -163,6 +166,36 @@ test('configure wires both clients (POSIX)', { skip: process.platform === 'win32
     assert.match(gitignore, /^\/\.codegraph\/$/m);
     assert.match(gitignore, /^\/\.codex\/$/m);
     assert.match(gitignore, /^\/\.zcode\/$/m);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('configure merges an existing zcode config and stays idempotent (POSIX)', { skip: process.platform === 'win32' }, async (t) => {
+  if (!await hasPython3()) return t.skip('python3 is unavailable');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agent-toolchain-posix-merge-'));
+  const project = path.join(root, 'target-project');
+  try {
+    await mkdir(path.join(project, '.zcode'), { recursive: true });
+    const configPath = path.join(project, '.zcode', 'config.json');
+    const custom = { keep: true, name: '项目 A' };
+    await writeFile(configPath, JSON.stringify({ mcp: { servers: { other: { command: 'foo' } } }, custom }));
+    let result = await runResult('sh', [posixDriver, 'configure', '--project', project], { cwd: repository });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    const config = await readFile(configPath);
+    const parsed = JSON.parse(config);
+    assertCodegraphJson(config);
+    assert.deepEqual(parsed.mcp.servers.other, { command: 'foo' });
+    assert.deepEqual(parsed.custom, custom);
+    const compact = Buffer.from(JSON.stringify(parsed) + '\r\n');
+    await writeFile(configPath, compact);
+    const agents = await readFile(path.join(project, 'AGENTS.md'));
+    const gitignore = await readFile(path.join(project, '.gitignore'));
+    result = await runResult('sh', [posixDriver, 'configure', '--project', project], { cwd: repository });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    assert.deepEqual(await readFile(configPath), compact, 'idempotent run rewrote .zcode/config.json');
+    assert.deepEqual(await readFile(path.join(project, 'AGENTS.md')), agents, 'idempotent run rewrote AGENTS.md');
+    assert.deepEqual(await readFile(path.join(project, '.gitignore')), gitignore, 'idempotent run rewrote .gitignore');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -244,6 +277,31 @@ test('configure still refuses the legacy AI 工具 heading (POSIX)', { skip: pro
     assert.notEqual(result.code, 0, result.stdout);
     assert.match(result.stdout + '\n' + result.stderr, /AI 工具/);
     assert.equal(await readFile(agentsPath, 'utf8'), original);
+    assert.deepEqual(await readdir(path.join(project, '.zcode')), [], 'conflict must not create config.json');
+    assert.deepEqual((await readdir(project)).sort(), ['.zcode', 'AGENTS.md'], 'conflict must not create .gitignore');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('configure leaves existing files unchanged on a legacy heading conflict (POSIX)', { skip: process.platform === 'win32' }, async (t) => {
+  if (!await hasPython3()) return t.skip('python3 is unavailable');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agent-toolchain-posix-conflict-'));
+  const project = path.join(root, 'target-project');
+  try {
+    await mkdir(path.join(project, '.zcode'), { recursive: true });
+    const files = [
+      [path.join(project, '.zcode', 'config.json'), Buffer.from('{ "mcp": { "servers": { "other": { "command": "foo" } } }, "custom": true }\r\n')],
+      [path.join(project, 'AGENTS.md'), Buffer.from('# Project\r\n\r\n## AI 工具\r\n\r\n- old rule\r\n')],
+      [path.join(project, '.gitignore'), Buffer.from('# existing\r\nbuild/\r\n')],
+    ];
+    for (const [file, content] of files) await writeFile(file, content);
+    const result = await runResult('sh', [posixDriver, 'configure', '--project', project], { cwd: repository });
+    assert.notEqual(result.code, 0, result.stdout);
+    assert.match(result.stdout + '\n' + result.stderr, /AI 工具/);
+    for (const [file, content] of files) {
+      assert.deepEqual(await readFile(file), content, `conflict rewrote ${path.relative(project, file)}`);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

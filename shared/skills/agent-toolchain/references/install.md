@@ -1,6 +1,6 @@
 # 项目接入与安装
 
-仅在用户要求为项目接入 CodeGraph/RTK、首次安装、升级到受支持版本或修复缺失安装时读取本文件。接入完成后的日常使用规则由目标项目根 `AGENTS.md` 的 `## CodeGraph 与 RTK` 标题提供，不要为普通开发读取本文件或触发 `agent-toolchain` skill。
+适用于明确要求的项目接入、配置修复、首次安装、升级或补齐缺失工具。日常开发遵守项目根 `AGENTS.md` 的 `## CodeGraph 与 RTK` 段落。
 
 ## 先决条件与边界
 
@@ -13,17 +13,30 @@
 
 ## 接入顺序
 
-1. 运行 `configure`：仅在不存在冲突时写入 CodeGraph 的 MCP 配置（Codex 写入 `.codex/config.toml` 的 `[mcp_servers.codegraph]`，ZCode 写入 `.zcode/config.json` 的 `mcp.servers`）、`/.codegraph/` 与所接入客户端目录（Codex 为 `/.codex/`，ZCode 为 `/.zcode/`）的忽略规则及项目根 `AGENTS.md` 的唯一 `## CodeGraph 与 RTK` 受管标题。客户端按项目现有 `.codex/`、`.zcode/` 目录自动探测，两者都有则都接入；都未探测到时，交互终端由驱动询问用户，非交互调用必须传 `--client codex|zcode|both`（按当前会话宿主选择，不确定时先询问用户）。该标题内同时包含运行时工具规则和 `agent-toolchain` 管理路由；旧版 `## AI 工具` 标题不会被覆盖。已有 `## CodeGraph 与 RTK` 段落不会被逐字覆盖；缺 v4 标记时 `configure` 会提示 AI 按 `references/managed-agents-block.md` 重写该段。
-2. 运行 `bootstrap --dry-run`，核对将安装的受管工具。
-3. 运行 `bootstrap --apply`：CodeGraph 使用官方固定 npm 包且禁用安装脚本；RTK 使用固定官方 release 归档，并校验摘要与二进制架构。
-4. 运行 `init-codegraph`：新建 CodeGraph 索引，或对已有索引执行一次增量同步。
-5. 运行完整 `doctor`，再执行一次与当前任务相关的 CodeGraph 查询或 `codegraph status`。
+1. 先核对下文的客户端和写入范围，再运行 `configure --project <目标项目>`。若只修复项目配置，核对结果后无需安装工具。
+2. 运行 `bootstrap --project <目标项目> --dry-run`，核对受管工具、下载和写入。
+3. 确认后运行 `bootstrap --project <目标项目> --apply`。CodeGraph 使用固定 npm 包并禁用安装脚本。RTK 使用固定官方 release 归档，校验摘要与二进制架构。
+4. 运行 `init-codegraph --project <目标项目>`，新建索引或增量同步已有索引。
+5. 运行完整 `doctor --project <目标项目>`，再执行一次与当前任务相关的 CodeGraph 查询或 `codegraph status`。
+
+### configure 的客户端与写入范围
+
+显式传入 `--client codex|zcode|both` 可指定客户端。省略时按现有 `.codex/`、`.zcode/` 目录接入，两者都有则都接入。都没有时，交互终端会询问用户。非交互调用须按当前会话宿主指定 `--client`，不确定时先询问用户。
+
+驱动先检查配置和标题，再写入项目，保留其他 MCP 服务。检测到 CodeGraph 配置冲突、旧标题 `## AI 工具` 或受管标题重复、格式冲突时，报错退出，项目文件保持原样。
+
+| 目标 | 无冲突时的处理 |
+| --- | --- |
+| Codex | 在 `.codex/config.toml` 中新增缺失的 CodeGraph 主表 `[mcp_servers.codegraph]` 及环境变量表。已有主表缺环境变量表时按冲突处理 |
+| ZCode | 在 `.zcode/config.json` 的 `mcp.servers` 中添加缺失的 `codegraph`。POSIX 驱动读取已有 JSON 需要 `python3` |
+| `.gitignore` | 追加缺失的 `/.codegraph/` 和本次接入的 `/.codex/`、`/.zcode/` 规则 |
+| `AGENTS.md` | 缺少 `## CodeGraph 与 RTK` 时追加[受管段落](managed-agents-block.md)。已有唯一合法段落时保留原文，缺 v4 标记只提示，继续配置其他目标 |
 
 ## 旧受管段落更新（AI 直接改写）
 
-`configure` 不逐字替换已有 `## CodeGraph 与 RTK` 段落；它只校验/合并 MCP 配置。段落不是当前模板时，由 AI 直接改写：
+需要更新旧段落时，由 AI 直接编辑。驱动不比较段落全文，也不覆盖项目补充。
 
-1. 读取 `references/managed-agents-block.md`。
+1. 读取[受管段落模板](managed-agents-block.md)。
 2. 读取目标 `AGENTS.md` 的当前段落和项目特定补充。
 3. 先把 `AGENTS.md` 备份到 `<项目>/.zcode/backups/`；仅接入 Codex 时备份到 `.codex/backups/`。
 4. 用编辑工具重写该段，保留项目特定内容和 `<!-- agent-toolchain-managed:v4 -->` 标记。
@@ -41,11 +54,9 @@
 
 从当前已加载 skill 的绝对 `SKILL.md` 路径定位驱动：把末尾 `SKILL.md` 替换为 `scripts/agent-toolchain.ps1`（Windows）或 `scripts/agent-toolchain.sh`（macOS/Linux）。该绝对 skill 路径由当前会话的 skill 清单提供。不得扫描 `plugins/cache`、按时间挑选版本、使用开发仓库路径，或自行展开 home 环境变量。
 
-按该确定路径执行用户所需动作。首次接入依次运行 `configure --project <目标项目>`（客户端无法自动探测时追加 `--client codex|zcode|both`，按当前会话宿主选择）、`bootstrap --project <目标项目> --dry-run`、`bootstrap --project <目标项目> --apply`、`init-codegraph --project <目标项目>` 和 `doctor --project <目标项目>`；明确升级则只运行 `upgrade --project <目标项目> --dry-run`、`upgrade --project <目标项目> --apply`。
-
 ## 安装结果
 
-- 新接入项目的受管段落按问题类型分流：纯文本、日志、配置和已知文件先用 `rg`/原生读取，CodeGraph 只用于需要代码结构探索或全链路关系（符号、调用链、依赖、影响面）且 `rg` 容易漏的情况；RTK 是防止大日志/大输出撑爆上下文的安全阀，不作为省 token 的默认方案，采用白名单：只为 `test`、`build`、`git log` 等长输出命令开启过滤，`git diff` 和简单命令走原生，过滤丢信息时用原生重跑；单文件局部修复、文档和低风险整理不强制走两者。具体边界以驱动生成的受管段落为准。已有受管段落由 AI 按 `references/managed-agents-block.md` 直接改写，`configure` 不逐字覆盖；缺 v4 标记时只提示。
-- CodeGraph 项目配置与索引均不入库：`.codegraph/` 是本地索引缓存，`.codex/`、`.zcode/` 是本机客户端目录；`configure` 会把对应忽略规则写入项目 `.gitignore`。
+- 日常工具使用和维护入口以项目根 `AGENTS.md` 的受管段落为准，参见[受管段落模板](managed-agents-block.md)。
+- 本地索引 `.codegraph/` 和客户端配置目录不入库，核对项目 `.gitignore` 中对应规则。
 - CodeGraph 的 MCP 配置生效通常需要新建会话或重启对应客户端。ZCode 若在 Settings → MCP 显示 codegraph 为 untrusted，先在客户端信任/连接；这是客户端状态，安装器写配置文件不能替代。
 - `doctor` 通过只证明当前受管工具和索引可用；后续每次实际使用仍须以当前源文件、`rg`、未跟踪文件和刚修改文件复核结果。

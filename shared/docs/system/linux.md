@@ -17,18 +17,9 @@ command -v apt-get || command -v dnf || command -v pacman || command -v apk || c
 - 二进制资产必须匹配 `uname -m` 返回的架构。
 - 沿用系统已有工具和项目入口；只有当前命令确实不可用且替代路径有证据时，才安装或切换工具。
 
-## 配置解析
-
-- 结构化配置使用对应解析器。
-
 ## `rg`
 
-```sh
-command -v rg
-rg --version
-```
-
-仅当 `command -v rg` 失败或已有证据表明 `rg` 不可执行时，按 [ripgrep 安装](rg.md#linux) 安装并复验。
+用 `command -v rg && rg --version` 核对路径和版本。确认缺失或不可执行后，见 [ripgrep 安装](rg.md#linux)。
 
 ## 进程、端口与服务
 
@@ -44,5 +35,3 @@ ps -p "$pid" -o pid=,ppid=,user=,args=
 ## 常用工具链
 
 - Docker：需要 Docker 时再运行 `docker version` 判断 daemon 是否可用；默认只操作当前项目资源，用户已明确授权其他资源时核对目标后执行。
-
-SSH 连接、密码和文件传输规则见 [SSH](ssh.md)。

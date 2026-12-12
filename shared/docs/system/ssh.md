@@ -1,32 +1,38 @@
 # SSH 连接与认证规则
 
-1. 用户明确给出地址、端口、账号、密码、密钥、代理、跳板机等参数时，组装为**单条可直接执行命令**，尽可能规避交互式密码输入，防止AI终端执行卡在密码等待交互。
-   - 指定端口：ssh 用小写 `-p`，plink 用大写 `-P`，二者不可混淆。
-   - 指定私钥：ssh 和 plink 均使用 `-i 密钥路径`。
-   - **平台策略**：
-      - Linux/macOS：优先密钥；需要确认能否免交互时用 `ssh -o BatchMode=yes`（无可用密钥时快速失败，不阻塞）。用户只提供密码且无密钥时，用 `SSHPASS` 环境变量配合 `sshpass -e ssh user@host -p 端口`（`sshpass -p` 会把密码放进 argv，不使用）；首次连接的主机密钥确认需按用户指定策略预先处理，否则仍会阻塞。环境无 sshpass 时备注：环境缺少 sshpass，会进入密码交互，AI 无法继续执行。
-      - Windows：密码登录**优先使用 plink**，不使用 sshpass（sshpass 无官方 Windows 版，第三方移植依赖多）。
-   - Windows plink 全自动连接流程（关键）：
-      1. plink 首次连接新主机会因主机密钥未缓存而报错，**禁止**不加 `-batch` 等待人工输入 y，**禁止**用 `echo y | plink` 管道（plink 读控制台不读 stdin，会卡住）。
-      2. 用 Windows 自带工具提前获取主机密钥指纹：
-         - `ssh-keyscan -t ed25519 主机IP` 获取公钥
-         - `ssh-keygen -lf 公钥文件` 计算指纹，提取 `SHA256:xxxx`
-      3. 连接时携带指纹：`plink -batch -pw "密码" -hostkey "SHA256:xxxx" user@host -P 端口 "远程命令"`
-      4. `-hostkey` 不会自动缓存密钥，每次连接都需携带；也可使用 `-pwfile 密码文件路径` 替代 `-pw`（密码不进命令行历史，更安全）。
-   - Windows 环境约束：
-      1. plink 非系统自带，使用前必须先检测 `plink` 命令是否存在。
-      2. 未检测到 plink：**先询问用户是否同意安装 plink**（说明：plink 是 PuTTY 官方命令行工具，可通过包管理器安装 PuTTY 或单 exe 下载后全局使用，用于实现一行命令带密码非交互登录）。用户同意后执行安装；用户拒绝则输出原生 ssh 命令并追加备注【Windows原生OpenSSH无命令行传密码能力，当前命令运行后会阻塞等待人工输入密码，AI无法自动完成登录，强烈建议配置密钥登录】。
-      3. plink 安装方式（用户同意后执行），按顺序只采用第一个可用分支：
-         - 包管理器：检查 `winget`、`choco`、`scoop`，存在则用其安装 PuTTY（winget 包 ID 为 `PuTTY.PuTTY`）；安装后用 `Get-Command plink.exe -All` 确认解析路径，不在 `PATH` 时使用完整路径调用。
-         - 直接下载：没有包管理器时下载官方 `plink.exe`，核对官方发布页公布的 SHA-256 后再使用；未获得可核对摘要时记录残余风险。使用 `Invoke-WebRequest -OutFile`（PowerShell 7；Windows PowerShell 5.1 也可用）下载地址 `https://the.earth.li/~sgtatham/putty/latest/w64/plink.exe`，保存到 `$env:LOCALAPPDATA\Programs\PuTTY\` 并加入用户 `PATH`；用 `plink -V` 验证版本。只有用户明确要求系统级安装并确认管理员权限时，才复制到 `C:\Windows\System32\`。
-      4. 用户提供密钥文件：输出 `ssh -i "密钥路径" -p 端口 user@host`，优先密钥免交互。
-   - 跳板/代理：ssh 用 `-J user@jumphost:port`（ProxyJump）；plink 不支持 `-J`，需用 `-proxycmd "plink -W %host:%port user@jumphost"`。
-   - 所有参数合并一条完整命令输出，禁止输出分步操作。
+## 先确定连接参数
 
-2. 用户未指定认证相关参数，直接输出 `ssh user@host`，交由本地 ssh 客户端自动读取 `~/.ssh/config`、私钥、ssh-agent、跳板代理配置，不自行追加 `-i`/`-p`/`sshpass`/`plink` 等参数。
+只使用用户指定的参数和客户端已有配置。参数齐备时给出一条可执行命令，保留原始错误。在 Windows 上用 PowerShell 7 调用 OpenSSH 见[跨系统操作示例](跨系统操作示例.md)。
 
-3. 禁止输出需要人工手动输入密码或主机密钥确认的分步流程，避免执行流阻塞。所有参数仅来源于用户输入，不脑补额外配置。
+- 只给主机别名时用 `ssh host-alias`，指定账号时用 `ssh user@host`。未指定的端口、密钥、代理、跳板和账号交给客户端解析。命令行参数优先于 [OpenSSH 配置](https://man.openbsd.org/ssh_config.5)，不要补默认端口 22。
+- 选项写在目标前。只有用户指定相应参数时才添加下表选项，路径按本地 Shell 引用。
 
-4. 禁止使用 VBS SendKeys、模拟键盘输入等不稳定方案，不输出给 Agent 使用。
+| 参数 | OpenSSH | Plink |
+| --- | --- | --- |
+| 端口 | `ssh -p 端口`，`scp` 和 `sftp` 用 `-P 端口` | `-P 端口` |
+| 私钥 | `-i 密钥路径` | `-i 密钥路径`，先核对格式 |
+| 跳板 | `-J user@jumphost:port`，未指定端口时省略 `:port` | `-proxycmd "plink -batch -nc %host:%port user@jumphost"`，跳板本身也须能非交互登录 |
 
-5. 用户本地无密钥仅有密码时：Windows 环境可同时提供两条路线供用户选择——①安装 plink + ssh-keyscan 获取指纹实现全自动密码登录；②生成密钥对（ssh-keygen + 公钥推送）一次性配置后永久免密。不自动执行密钥生成操作，输出命令由用户手动执行。
+## 避免等待交互
+
+优先使用用户指定的密钥或已配置的认证方式。需要检查 OpenSSH 能否免交互执行时用 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes host-alias 远端命令`。检查失败时保留错误，不自动改用密码。禁止用 `echo y`、模拟键盘或等待人工确认来推进自动任务。
+
+首次连接或主机密钥变化时，按用户的信任策略核对身份。[ssh-keyscan](https://man.openbsd.org/ssh-keyscan.1) 只能获取候选公钥，用 `ssh-keygen -lf 公钥文件` 算出的指纹仍须与可信渠道提供的值核对。
+
+OpenSSH 按公钥核验时，确认实际主机名和端口对应的 `known_hosts` 条目使用已核实的密钥，自动连接加 `-o StrictHostKeyChecking=yes`。新增或替换条目须有写入授权。无法确认身份时停止并说明缺口。
+
+用户只提供密码时，不在命令行、回复或日志中写出密码。
+
+- **macOS/Linux**　已通过授权渠道设置 `SSHPASS` 时，用 `sshpass -e ssh -o StrictHostKeyChecking=yes user@host 远端命令`。不用 `sshpass -p`。缺少 `sshpass` 时说明无法自动输入密码。
+- **Windows**　优先使用 Plink，不使用 `sshpass`。先用 `Get-Command plink.exe -All` 定位程序。Plink 不读取 OpenSSH 配置，切换前核对实际主机、端口和账号。已有获准使用的受限密码文件和核实过的指纹时，用 `plink.exe -batch -pwfile "密码文件路径" -hostkey "SHA256:已核实的指纹" user@host "远端命令"`。`-hostkey` 指定本次预期密钥，不自动缓存。`-pw` 会暴露命令行密码，见 [PuTTY 参数说明](https://the.earth.li/~sgtatham/putty/latest/htmldoc/Chapter3.html)。
+
+缺少非交互凭据时说明限制。可提供原生 `ssh` 命令供用户手动登录，并注明密码提示会阻塞自动执行。用户也可选择配置密钥登录，不自动生成或推送密钥。
+
+## Windows 缺少 Plink 时
+
+先说明 Plink 是 PuTTY 的命令行工具。用户同意安装后，按顺序选第一个可用分支。
+
+1. 优先用已有的 `winget`、`choco` 或 `scoop` 安装 PuTTY。winget 包 ID 为 `PuTTY.PuTTY`。
+2. 没有包管理器时，从 [PuTTY 官方发布目录](https://the.earth.li/~sgtatham/putty/latest/)选择对应架构的 `plink.exe`，用 `Invoke-WebRequest -OutFile` 保存到 `$env:LOCALAPPDATA\Programs\PuTTY\plink.exe`。使用前以 `Get-FileHash -Algorithm SHA256` 核对同一版本 `sha256sums` 中对应架构的摘要。摘要不符时停止，无法取得可核对摘要时说明风险。
+
+安装后用 `Get-Command plink.exe -All` 和 `plink.exe -V` 核对路径与版本。尚未加入 `PATH` 时用完整路径，持久修改用户 `PATH` 须在授权范围内。只有明确要求系统级安装且已确认管理员权限时，才可复制到 `C:\Windows\System32\`。

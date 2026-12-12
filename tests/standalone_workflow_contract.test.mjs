@@ -197,6 +197,10 @@ test('global behavior rules do not hard-code obsolete host tool protocols', asyn
 test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
+  const scope = markdownSection(text, '适用范围');
+  assert.match(scope, /跨文件实现或修复、未知根因、需要独立复审、改动共享状态或高回归风险/);
+  assert.match(scope, /只读查询[^。]*主代理直接完成/);
+  assert.match(scope, /仅读取多个文件不触发协作流程/);
   const stageSection = markdownSection(text, '阶段要求');
   const stages = Array.from(stageSection.matchAll(/^### (.+?)\s*$/gm), (match) => match[1]);
   assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Critique', 'Promote']);
@@ -476,21 +480,73 @@ test('workflow review checks restraint, impact, proportion and companion changes
   const plan = workflowStage(text, 'Plan');
   const critique = workflowStage(text, 'Critique');
   assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
-  assert.match(critique, /派发时随任务附上清单和 Plan 的变更边界/);
-  for (const required of [
-    '只做该做的',
-    '没伤到其他',
-    '做法相称',
-    '配套已同步',
-    '修复类任务另答',
-    '需求未要求改变的既有行为默认有存在理由',
-    '经过被改代码的既有功能有验证证据'
-  ]) {
-    assert.ok(critique.includes(required), `review checklist must state: ${required}`);
+  const dispatch = critique.split(/\r?\n\r?\n/).find(p => p.includes('未参与本次写入的独立复审者'));
+  assert.ok(dispatch, 'missing independent review dispatch');
+  for (const required of ['原始目标', '验收条件', '环境与场景', 'Plan 的变更边界', '清单',
+    '当前 diff 或产物', '测试与验证记录', '可访问位置']) {
+    assert.ok(dispatch.includes(required), `missing review input: ${required}`);
   }
-  assert.match(critique, /仅凭"可以写得更好"不构成发现[^。]*不得借复审要求需求未要的设计、抽象或防御/);
-  assert.match(critique, /判定为 blocker[^。]*越界改动改变了既有行为[^。]*跳过既有测试[^。]*没有验证证据[^。]*配套文档或契约[^。]*带入回归/);
-  assert.match(critique, /越界但未改变既有行为的改动[^。]*不阻塞交付[^。]*裁决项[^。]*不自行放行或打回/);
+  assert.match(critique, /默认保留需求未要求改变的行为/);
+  assert.match(critique, /每处改动的必要性[^。]*完成需求所必需的改动不算越界/);
+  assert.match(critique, /逐条列出越界[^。]*行为影响/);
+  assert.match(critique, /不得凭个人偏好追加设计、抽象或防御要求/);
+  assert.match(critique, /错误处理和命名[^。]*其他配套改动/);
+  assert.match(critique, /修复还须核对边界和原先通过的部分/);
+
+  const verdict = critique.split(/\r?\n\r?\n/).find(p => p.includes('裁决项'));
+  assert.deepEqual(verdict?.split(/[，。；]/u).map(part => part.trim()).filter(Boolean), [
+    '命中上表任一条件即阻塞交付', '即使既有行为未变',
+    '越界改动未命中上表且未改变既有行为时', '不阻塞交付', '列为裁决项交用户决定', '复审者不自行放行或打回'
+  ]);
+});
+
+// 逐条核对完整条件，避免插入否定或例外后仍命中关键词。行序和断句不影响判级。
+function assertReviewBlockers(table) {
+  const [header, , ...rows] = table.map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+  assert.deepEqual(header, ['核查项', '判定为 blocker 的条件']);
+  const expected = new Map([
+    ['范围', ['越界改变既有行为', '包括新增校验拒绝此前能成功的正常请求']],
+    ['影响', ['破坏调用方或消费者', '无需求依据却修改、删除或跳过既有测试', '或经过改动代码的既有功能缺少验证证据']],
+    ['实现', ['改动放错层或模块', '或无理由重复已有能力']],
+    ['配套', ['未按项目要求同步配套文档或契约']],
+    ['修复', ['缺少根因证据或引入回归', '包括破坏此前的修复']]
+  ]);
+  assert.equal(rows.length, expected.size);
+  for (const [item, condition, ...extra] of rows) {
+    assert.equal(extra.length, 0);
+    const clauses = condition.split(/[，。；]/u).map(part => part.trim()).filter(Boolean);
+    assert.deepEqual(clauses.sort(), expected.get(item)?.sort(), item);
+    expected.delete(item);
+  }
+}
+
+test('workflow blocker conditions stay attached to their verdict across reordering and punctuation changes', async () => {
+  const critique = workflowStage(await readFile(skillBase, 'utf8'), 'Critique');
+  const table = critique.match(/^\|.*\|$/gm);
+  assertReviewBlockers(table);
+  const [header, divider, ...rows] = table;
+  assertReviewBlockers([header, divider, ...rows.reverse().map(row => row.replaceAll('，', '。'))]);
+  assert.throws(() => assertReviewBlockers([header.replace('判定为', '不判定为'), divider, ...rows]), assert.AssertionError);
+  for (const [original, replacement] of [
+    ['越界改变既有行为', '越界改变既有行为通常不阻塞交付'],
+    ['越界改变既有行为', '越界改变既有行为之外的改动'],
+    ['正常请求', '正常请求时可予通过'],
+    ['或无理由重复已有能力', '']
+  ]) {
+    const changed = table.map(row => row.replace(original, replacement));
+    assert.throws(() => assertReviewBlockers(changed), assert.AssertionError);
+  }
+});
+
+test('workflow integration roles distinguish planned shared writes from conflicts', async () => {
+  for (const preset of ['glm', 'ds']) {
+    const body = await readFile(path.join(presetsRoot, preset, 'roles', 'flash_max.md'), 'utf8');
+    assert.match(body, /共享状态[^。]*向主代理说明风险并补齐授权/);
+    assert.match(body, /严格执行已确定的步骤/);
+    assert.match(body, /按计划串行写入共享文件、数据或外部状态/);
+    assert.match(body, /未决选择[^。]*责任或资源冲突[^。]*计划外共享写入[^。]*范围漂移[^。]*停止并返回证据/);
+    assert.doesNotMatch(body, /[、，]共享写入或范围漂移时停止/);
+  }
 });
 
 test('every review role answers the checklist attached to the dispatch', async () => {
@@ -545,6 +601,10 @@ test('design proposal and review roles have separate duties and task-based routi
   assert.match(review, /^1\. 冷看[\s\S]*^2\. 任务走查[\s\S]*^3\. 清单走查/m,
     'design review must run cold look, task walkthrough, then checklist in order');
   assert.match(review, /逐步对照预期反馈[^。]*实际操作、可见结果和对应截图/);
+  assert.match(review, /只操作派发允许的数据/);
+  assert.match(review, /未说明环境或数据范围[^。]*只操作本次走查自己创建的数据[^。]*明确限制优先/);
+  assert.match(review, /会影响环境外部的操作[^。]*，须先获得明确授权。/);
+  assert.doesNotMatch(review, /不受操作限制/);
   const skill = await readFile(skillBase, 'utf8');
   assert.match(skill, /只做设计时[^。]*定案角色/);
   assert.match(skill, /只评已有界面时[^。]*复审角色/);
@@ -552,9 +612,11 @@ test('design proposal and review roles have separate duties and task-based routi
   assert.match(skill, /局部修改按影响验证/);
   assert.match(skill, /两个界面专职角色[^。]*不参与通用取证、复审与写入的回退/);
   assert.match(workflowStage(skill, 'Plan'), /主任务脚本[^。]*目标视口和关键状态/);
-  assert.match(workflowStage(skill, 'Critique'), /走查环境与可操作的数据范围/);
-  assert.match(workflowStage(skill, 'Critique'), /截图/);
-  assert.match(workflowStage(skill, 'Critique'), /设计复审也不替代通用复审/, 'design review must not replace the general review');
+  const critique = workflowStage(skill, 'Critique');
+  assert.match(critique, /派发界面复审时[^。]*走查环境与可操作的数据范围[^。]*脚本[^。]*截图/);
+  assert.match(critique, /仅评已有界面且无脚本时[^。]*由复审者按需求拟定/);
+  assert.match(critique, /复审者在授权范围内实际走查/);
+  assert.match(critique, /设计复审不替代通用复审[，。；]需要时另行派发/, 'design review must not replace the general review');
 });
 
 test('glm preset keeps seven roles with model routing and cross references', async () => {
@@ -656,6 +718,35 @@ test('POSIX installer has no compatibility or legacy-removal surface', async () 
   const text = await readFile(posixInstaller, 'utf8');
   assert.doesNotMatch(text, /get_legacy_plugin_state|remove_legacy_plugins|workflow-controller|agnets-workflow|plugin remove/);
   assert.match(text, /source_model_provider_settings=/);
+});
+
+test('Windows SSH and SCP examples inherit the port unless explicitly set', async () => {
+  const template = await readFile(path.join(path.dirname(ripgrepDoc), '跨系统操作示例.md'), 'utf8');
+  const commands = [...template.matchAll(/```powershell\r?\n([\s\S]*?)```/g)].map((match) => match[1]).join('\n');
+  assert.match(commands, /^\$port = \$null\b/m);
+  assert.match(commands, /^\$commonOptions = .*'StrictHostKeyChecking=yes'/m);
+  for (const client of ['ssh', 'scp']) {
+    assert.ok(commands.includes('$' + client + 'Options = $commonOptions'));
+  }
+  const guard = commands.match(/if \(\$null -ne \$port\) \{([^}]+)\}/);
+  assert.ok(guard, 'port flags require an explicit port');
+  assert.match(guard[1], /\$sshOptions \+= @\('-p', "\$port"\)/);
+  assert.match(guard[1], /\$scpOptions \+= @\('-P', "\$port"\)/);
+  assert.doesNotMatch(commands.replace(guard[0], ''), /['"]-[pP]['"]/);
+  assert.match(commands, /& \$sshPath @sshOptions /);
+  assert.match(commands, /& \$scpPath @scpOptions /);
+});
+
+test('ripgrep install examples surface failures before the next command', async () => {
+  const text = await readFile(ripgrepDoc, 'utf8');
+  const windows = markdownSection(text, 'Windows');
+  assert.match(windows, /& \$rgPath --version\s+if \(\$LASTEXITCODE -ne 0\) \{ throw /);
+  assert.match(markdownSection(text, 'macOS'), /brew install ripgrep && rg --version && command -v rg/);
+  for (const platform of ['macOS', 'Linux']) {
+    const section = markdownSection(text, platform);
+    assert.match(section, /set -eu\s+release_url=\$\(curl [^\n]+\)\s+version=/);
+    assert.doesNotMatch(section, /\$expected_hash，/, 'a full-width comma can extend the variable name in sh');
+  }
 });
 
 test('direct ripgrep release examples verify SHA-256 before extraction', async () => {
@@ -2426,14 +2517,22 @@ test('deep dive review defaults to report-only and has executable convergence ru
   assert.match(ledger, /授权模式/);
   assert.match(ledger, /问题记录：<实际路径或正文锚点>/);
   assert.match(ledger, /收敛预算/);
+  assert.match(ledger, /duplicate[^。]*。重复项指向原编号，不新增确认数/);
   const round = await readFile(path.join(skillDir, 'references', 'review-round.md'), 'utf8');
   const passing = markdownSection(round, '通过语义');
   assert.match(passing, /fix 模式零 B 类确认且零回归可计入干净轮/);
   assert.match(passing, /回归确认即重置计数/);
   assert.match(passing, /report-only 模式当轮出现任何新的确认项均不能计入连续干净轮/);
   assert.match(passing, /三轮不同视角与覆盖条件/);
+  assert.doesNotMatch(passing, /A\/B\/C 分级走修复流/);
   const verifier = await readFile(path.join(skillDir, 'references', 'verifier-protocol.md'), 'utf8');
   assert.match(verifier, /行号错误时以实际代码为准/);
+  for (const reference of [ledger, verifier]) {
+    assert.match(reference, /两种模式的 C 类都进裁决清单，收口时移交/);
+  }
+  assert.match(ledger, /A\/B 类在 report-only 下只记“建议即修 \/ 建议过目”/);
+  assert.match(verifier, /连续干净轮按 .*SKILL\.md 第 6 步.*分模式计算/);
+  assert.doesNotMatch(verifier, /永不阻塞收敛|C 类裁决清单，不计入收敛计数/);
   const reproduction = markdownSection(verifier, '测试钉住优先');
   assert.match(reproduction, /report-only 模式[^\n]*不得以验证为由写入目标项目/);
   const attacker = await readFile(path.join(skillDir, 'references', 'attacker-brief.md'), 'utf8');
@@ -2459,12 +2558,19 @@ test('deep dive review defaults to report-only and has executable convergence ru
   assert.match(discipline, /正文交付时明确对应章节/);
   const workflow = markdownSection(text, '流程');
   const classification = workflow.slice(workflow.indexOf('**3 裁决对齐**'), workflow.indexOf('**4 修复'));
+  assert.match(classification, /两种模式都把 C 类记入裁决清单/);
+  assert.match(classification, /report-only 对 A\/B 类只登记/);
+  const repair = workflow.slice(workflow.indexOf('**4 修复'), workflow.indexOf('**5 重扫'));
+  assert.match(repair, /仅 fix 模式/);
+  assert.doesNotMatch(repair, /A\/B\/C|终报建议清单/);
   assert.doesNotMatch(classification, /找不到契约依据的按 B/);
   assert.doesNotMatch(verifier, /拿不准时按 B/);
   const setup = workflow.slice(workflow.indexOf('**0 建档**'), workflow.indexOf('**1 假设穷举'));
   assert.match(setup, /指定不落盘时只用会话正文/);
   const termination = workflow.slice(workflow.indexOf('**6 终止**'));
   assert.match(termination, /连续三轮视角互不相同/);
-  assert.match(termination, /fix 模式还要求连续 3 轮零 B 类确认、零回归/);
-  assert.match(termination, /report-only 模式要求连续 3 轮无新确认项，任何新确认均重置计数/);
+  assert.match(termination, /\| 模式 \| 连续干净轮的条件 \| C 类首次确认 \|/);
+  assert.match(termination, /\| fix \| 连续 3 轮零 B 类确认、零回归[^|]*\| 登记待裁决，不重置计数 \|/);
+  assert.match(termination, /\| report-only \| 连续 3 轮无新确认项，任何新确认均重置计数 \| 属于新确认，重置计数 \|/);
+  assert.match(termination, /已有 C 类待裁决项不重复计数，也不阻塞收口/);
 });

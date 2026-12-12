@@ -21,12 +21,7 @@ command -v brew || true
 
 ## `rg`
 
-```sh
-command -v rg
-rg --version
-```
-
-仅当 `command -v rg` 失败或已有证据表明 `rg` 不可执行时，按 [ripgrep 安装](rg.md#macos) 安装并复验。
+用 `command -v rg && rg --version` 核对路径和版本。确认缺失或不可执行后，见 [ripgrep 安装](rg.md#macos)。
 
 ## 进程与端口
 
@@ -39,5 +34,3 @@ ps -p "$pid" -o pid=,ppid=,command=
 ```
 
 长驻任务默认使用项目已有 launchd、容器或进程管理入口；用户已明确授权其他入口时记录实际范围，并验证与任务相关的监听或健康结果。
-
-SSH 连接、密码和文件传输规则见 [SSH](ssh.md)。

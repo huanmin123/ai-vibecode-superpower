@@ -1,14 +1,15 @@
 # ripgrep 安装
 
-本文件按 Windows、macOS 和 Linux 分节，仅在当前平台已确认 `rg` 缺失或不可执行时读取对应章节（Windows 用 `Get-Command rg.exe -CommandType Application` 确认可执行文件，macOS/Linux 用 `command -v rg`）；命令路径存在但版本或实际执行报错时，先保留原始错误并诊断，不直接安装另一个副本；安装完成后必须重新运行 `rg --version` 并确认实际解析到的路径。
+只在确认 `rg` 缺失或不可执行时使用本页。先看通用说明，再选当前平台。
 
-优先使用当前系统已有的包管理器。直接下载 Release 时，核对目标架构；上游同时提供可用的可信摘要或签名时必须在解压前验证，未提供时记录 HTTPS 下载的残余完整性风险。不要从第三方镜像或未经核对的转发链接安装。
-
-安装会修改系统包、用户目录或持久化 `PATH`；未获得对应的状态变更授权时，只报告缺失和影响，不执行安装。
+- **预检**　Windows 用 `Get-Command rg.exe -CommandType Application`，macOS/Linux 用 `command -v rg`。找到路径后若运行报错，先保留原始错误并诊断，不直接安装另一个副本。
+- **安装**　在授权范围内修改系统包、用户目录或持久化 `PATH`。未获授权时只报告缺失和影响。优先用已有包管理器。
+- **直接下载**　按架构选择[官方 Release](https://github.com/BurntSushi/ripgrep/releases/latest)，解压前验证上游提供的可信摘要或签名。上游未提供时记录仅靠 HTTPS 下载的完整性风险。下列脚本依赖 `.sha256` 文件，获取或校验失败即停止。
+- **复验**　确认 `rg --version` 成功并核对实际解析路径。macOS/Linux 安装到 `$HOME/.local/bin` 后若新会话找不到 `rg`，在持久写入授权范围内将 `export PATH="$HOME/.local/bin:$PATH"` 加入实际登录 Shell 配置一次，再开新会话复验。
 
 ## Windows
 
-确认 `rg` 缺失且需要安装时，优先使用已存在的包管理器，只执行第一个匹配分支：
+只执行第一个匹配的包管理器分支。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -24,7 +25,9 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
 if ($LASTEXITCODE -ne 0) { throw "ripgrep 安装失败：$LASTEXITCODE" }
 ```
 
-没有包管理器且已获准安装时，将官方 Release 安装到用户目录：
+成功后按 [Windows 复验](windows.md#rg)核对版本和路径。新 `PATH` 尚未生效时，换新会话复验，不要重复安装。
+
+没有包管理器时，将官方 Release 安装到用户目录。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -67,7 +70,8 @@ try {
   }
   $env:Path = "$bin$([IO.Path]::PathSeparator)$env:Path"
   & $rgPath --version
-  Get-Command rg.exe -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+  if ($LASTEXITCODE -ne 0) { throw "ripgrep 版本检查失败：$LASTEXITCODE" }
+  (Get-Command rg.exe -CommandType Application -ErrorAction Stop).Source
 } finally {
   if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
@@ -75,19 +79,18 @@ try {
 
 ## macOS
 
-有 Homebrew 且已获准安装时：
+有 Homebrew 时，安装并复验。
 
 ```sh
-brew install ripgrep
-rg --version
-command -v rg
+brew install ripgrep && rg --version && command -v rg
 ```
 
-没有 Homebrew 且已获准安装时，将官方 Release 安装到用户目录：
+没有 Homebrew 时，将官方 Release 安装到用户目录。
 
 ```sh
 set -eu
-version=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://github.com/BurntSushi/ripgrep/releases/latest')")
+release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://github.com/BurntSushi/ripgrep/releases/latest')
+version=$(basename "$release_url")
 case "$(uname -m)" in
   arm64) target='aarch64-apple-darwin' ;;
   x86_64) target='x86_64-apple-darwin' ;;
@@ -100,16 +103,12 @@ curl -fL -o "$temp/$asset" "https://github.com/BurntSushi/ripgrep/releases/downl
 checksum_asset="$asset.sha256"
 curl -fL -o "$temp/$checksum_asset" "https://github.com/BurntSushi/ripgrep/releases/download/$version/$checksum_asset"
 expected_hash=$(awk -v file="$asset" 'NF >= 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ { name=$2; sub(/^\*/, "", name); if (name == file) { print tolower($1); found=1; exit }} END { if (!found) exit 1 }' "$temp/$checksum_asset") || { printf '%s\n' "校验和文件中没有 $asset 的有效 SHA-256" >&2; exit 1; }
-case "$expected_hash" in
-  (????????????????????????????????????????????????????????????????) : ;;
-  (*) printf '%s\n' '校验和文件中的 SHA-256 格式无效' >&2; exit 1 ;;
-esac
 command -v shasum >/dev/null 2>&1 || { printf '%s\n' '未找到 shasum，无法验证 SHA-256' >&2; exit 1; }
 actual_line=$(shasum -a 256 "$temp/$asset")
 actual_hash=${actual_line%% *}
 case "$actual_hash" in
   ("$expected_hash") : ;;
-  (*) printf '%s\n' "ripgrep 下载包 SHA-256 校验失败：期望 $expected_hash，实际 $actual_hash" >&2; exit 1 ;;
+  (*) printf '%s\n' "ripgrep 下载包 SHA-256 校验失败：期望 ${expected_hash}，实际 ${actual_hash}" >&2; exit 1 ;;
 esac
 tar -xzf "$temp/$asset" -C "$temp"
 rg_bin=$(find "$temp" -type f -name rg -perm -111 -print -quit)
@@ -123,30 +122,22 @@ command -v rg
 
 ## Linux
 
-根据 `/etc/os-release` 且已获准安装时只执行一组：
+根据 `/etc/os-release` 选择一个匹配的包管理器，获准安装后只执行对应命令。
 
-```sh
-# Debian / Ubuntu
-sudo apt-get update && sudo apt-get install -y ripgrep
+| 系统 | 安装并复验 |
+| --- | --- |
+| Debian / Ubuntu | `sudo apt-get update && sudo apt-get install -y ripgrep && rg --version && command -v rg` |
+| Fedora / RHEL 系 | `sudo dnf install -y ripgrep && rg --version && command -v rg` |
+| Arch Linux | `sudo pacman -S --needed --noconfirm ripgrep && rg --version && command -v rg` |
+| Alpine Linux（root shell） | `apk add ripgrep && rg --version && command -v rg` |
+| openSUSE | `sudo zypper --non-interactive install ripgrep && rg --version && command -v rg` |
 
-# Fedora / RHEL 系
-sudo dnf install -y ripgrep
-
-# Arch Linux
-sudo pacman -S --needed --noconfirm ripgrep
-
-# Alpine Linux（root shell）
-apk add ripgrep
-
-# openSUSE
-sudo zypper --non-interactive install ripgrep
-```
-
-没有 root/sudo 或没有匹配包管理器且已获准安装时，安装官方静态 Release：
+没有 root/sudo 或没有匹配的包管理器时，安装官方静态 Release。
 
 ```sh
 set -eu
-version=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://github.com/BurntSushi/ripgrep/releases/latest')")
+release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://github.com/BurntSushi/ripgrep/releases/latest')
+version=$(basename "$release_url")
 case "$(uname -m)" in
   x86_64) target='x86_64-unknown-linux-musl' ;;
   aarch64|arm64) target='aarch64-unknown-linux-musl' ;;
@@ -159,10 +150,6 @@ curl -fL -o "$temp/$asset" "https://github.com/BurntSushi/ripgrep/releases/downl
 checksum_asset="$asset.sha256"
 curl -fL -o "$temp/$checksum_asset" "https://github.com/BurntSushi/ripgrep/releases/download/$version/$checksum_asset"
 expected_hash=$(awk -v file="$asset" 'NF >= 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ { name=$2; sub(/^\*/, "", name); if (name == file) { print tolower($1); found=1; exit }} END { if (!found) exit 1 }' "$temp/$checksum_asset") || { printf '%s\n' "校验和文件中没有 $asset 的有效 SHA-256" >&2; exit 1; }
-case "$expected_hash" in
-  (????????????????????????????????????????????????????????????????) : ;;
-  (*) printf '%s\n' '校验和文件中的 SHA-256 格式无效' >&2; exit 1 ;;
-esac
 if checksum_tool=$(command -v sha256sum); then
   actual_line=$("$checksum_tool" "$temp/$asset")
 elif checksum_tool=$(command -v shasum); then
@@ -174,7 +161,7 @@ fi
 actual_hash=${actual_line%% *}
 case "$actual_hash" in
   ("$expected_hash") : ;;
-  (*) printf '%s\n' "ripgrep 下载包 SHA-256 校验失败：期望 $expected_hash，实际 $actual_hash" >&2; exit 1 ;;
+  (*) printf '%s\n' "ripgrep 下载包 SHA-256 校验失败：期望 ${expected_hash}，实际 ${actual_hash}" >&2; exit 1 ;;
 esac
 tar -xzf "$temp/$asset" -C "$temp"
 rg_bin=$(find "$temp" -type f -name rg -perm -111 -print -quit)
@@ -185,5 +172,3 @@ export PATH="$HOME/.local/bin:$PATH"
 rg --version
 command -v rg
 ```
-
-macOS/Linux 的用户级安装后若新会话找不到 `rg`，将 `export PATH="$HOME/.local/bin:$PATH"` 加入实际登录 Shell 的配置文件一次。

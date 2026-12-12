@@ -293,7 +293,7 @@ configure_project() {
   assert_plain_file_or_absent "$ignore"
 
   codex_config_needs_write=0
-  zcode_config_needs_write=0
+  zcode_config_pending=''
   agents_needs_write=0
   ignore_needs_codegraph=0
   ignore_needs_codex=0
@@ -322,7 +322,8 @@ configure_project() {
   if [ "$wire_zcode" -eq 1 ]; then
     if [ -f "$zcode_config" ]; then
       command -v python3 >/dev/null 2>&1 || die '合并已存在的 .zcode/config.json 需要 python3；未写入任何文件'
-      python3 - "$zcode_config" "$PROJECT" <<'PYEOF'
+      # 预检只生成待写内容。已有兼容配置时不输出，避免重写原文件。
+      zcode_config_pending=$(python3 - "$zcode_config" <<'PYEOF'
 import json
 import sys
 
@@ -359,12 +360,26 @@ else:
             'DO_NOT_TRACK': '1',
         },
     }
-    with open(path, 'w', encoding='utf-8') as handle:
-        json.dump(data, handle, indent=2, ensure_ascii=False)
-        handle.write('\n')
+    sys.stdout.buffer.write(json.dumps(data, indent=2, ensure_ascii=False).encode('utf-8'))
 PYEOF
+      ) || return $?
     else
-      zcode_config_needs_write=1
+      zcode_config_pending='{
+  "mcp": {
+    "servers": {
+      "codegraph": {
+        "type": "stdio",
+        "command": "codegraph",
+        "args": ["serve", "--mcp"],
+        "env": {
+          "CODEGRAPH_TELEMETRY": "0",
+          "CODEGRAPH_NO_UPDATE_CHECK": "1",
+          "DO_NOT_TRACK": "1"
+        }
+      }
+    }
+  }
+}'
     fi
   fi
 
@@ -416,23 +431,8 @@ DO_NOT_TRACK = "1"'
   fi
   if [ "$wire_zcode" -eq 1 ]; then
     [ -e "$zcode_dir" ] || mkdir "$zcode_dir"
-    if [ "$zcode_config_needs_write" -eq 1 ]; then
-      printf '%s\n' '{
-  "mcp": {
-    "servers": {
-      "codegraph": {
-        "type": "stdio",
-        "command": "codegraph",
-        "args": ["serve", "--mcp"],
-        "env": {
-          "CODEGRAPH_TELEMETRY": "0",
-          "CODEGRAPH_NO_UPDATE_CHECK": "1",
-          "DO_NOT_TRACK": "1"
-        }
-      }
-    }
-  }
-}' > "$zcode_config"
+    if [ -n "$zcode_config_pending" ]; then
+      printf '%s\n' "$zcode_config_pending" > "$zcode_config"
     fi
   fi
   [ "$agents_needs_write" -eq 0 ] || append_project_text "$agents" "$agents_block"
