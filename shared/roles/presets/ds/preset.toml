@@ -1,7 +1,7 @@
-# DeepSeek 预设：单模型 deepseek-v4.1-flash 拆 3 档（2 读 1 写），另设界面设计定案与复审角色；通用复审/终审由写入档承担。
+# DeepSeek 预设：单模型 deepseek-v4.1-flash 拆 3 档（2 读 1 写），另设需求评审员。通用复审/终审由写入档承担。
 # ZCode 的 providerId/modelId 随账号与自建 provider 变化，预设只写 local:<key>；
 # 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
-description = "DeepSeek 预设：ZCode 5 角色绑定 deepseek-v4.1-flash（2 读 1 写，另含界面设计定案与复审角色）。"
+description = "DeepSeek 预设：ZCode 4 角色绑定 deepseek-v4.1-flash（2 读 1 写，另含需求评审员）。"
 
 [zcode]
 model = "local:ds_flash"
@@ -32,20 +32,10 @@ readonly = false
 color = "green"
 
 [[zcode.role]]
-id = "design_high"
-name = "ds_4.1_flash_design_high"
-description = "界面设计定案：依据项目规范和既有页面确定结构、组件、用户操作路径与验收状态。"
-skill_desc = "界面设计定案；按任务需要在实现前确定结构、组件与用户操作路径。"
+id = "requirements_review_high"
+name = "ds_4.1_flash_requirements_review_high"
+description = "专职只读需求评审员，独立核对项目证据、可行性、范围和验收，判定当前阶段通过或不通过。"
 effort = "deep"
 readonly = true
 tools = ["Read"]
-color = "pink"
-
-[[zcode.role]]
-id = "design_review_high"
-name = "ds_4.1_flash_design_review_high"
-description = "界面设计复审：按用户操作路径走查实际页面，以截图和缺陷清单报告问题及修改方向。"
-skill_desc = "界面设计复审；按任务需要走查实际界面并检查截图，不承担界面实现。"
-effort = "deep"
-readonly = false
-color = "pink"
+color = "purple"

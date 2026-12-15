@@ -4,8 +4,9 @@
 
 | 任务 | 交付方式 |
 | --- | --- |
-| 查询配置、整理边界清晰的单个低风险文件 | 直接答复或修改，按影响验证改动 |
-| 跨文件实现、定位未知根因、处理共享状态变更或高风险改动 | 取证 → 定案 → 执行与验证 → 独立复审 → 验收后交付 |
+| 查询、讨论、校对或纯格式整理 | 直接答复或整理 |
+| 制定可实施的需求、设计或计划 | 结合项目取证，由独立需求评审员判定通过或不通过，列出缺口和补齐办法 |
+| 开发与修复 | 取证 → 制定计划 → 需求评审通过 → 实施与验证 → 独立复审 → 验收。大需求分阶段推进，必要时先单独评审最小验证方案 |
 | 只做评审 | 保留原件，报告结论、证据和未验证项。发现阻塞问题时标明被审对象未通过 |
 
 分工、交接和验收见 [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md)。发布或部署须有明确授权。
@@ -71,6 +72,5 @@ ds_flash  = "<your-deepseek-provider>/<your-deepseek-model>"
 | [`project-doc-planner`](shared/skills/project-doc-planner/SKILL.md) | 规划项目文档结构，明确设计、计划与维护职责 |
 | [`test-strategy`](shared/skills/test-strategy/SKILL.md) | 根据改动影响选择验证范围和测试方法 |
 | [`security-audit`](shared/skills/security-audit/SKILL.md) | 在授权范围内审查源码、配置、供应链或运行环境，报告证据与覆盖情况 |
-| [`visual-aesthetics`](shared/skills/visual-aesthetics/SKILL.md) | 设计或评审视觉呈现，按实际效果核对需求 |
 
 问题或建议可加入 QQ 群 `1105515344`。

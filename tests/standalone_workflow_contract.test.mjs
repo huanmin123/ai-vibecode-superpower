@@ -21,9 +21,13 @@ const powerInstaller = path.join(repository, 'install.ps1');
 const ripgrepDoc = path.join(repository, 'shared', 'docs', 'system', 'rg.md');
 const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
 const zcodePosixInstaller = path.join(repository, 'install.sh');
-const zcodeRoleNames = [
-  'glm_5.3_flash_low', 'glm_5.3_flash_high', 'glm_5.3_flash_max', 'glm_5.4_high', 'glm_5.4_max',
-  'glm_5.4_design_high', 'glm_5.4_design_review_high'
+const requirementsReviewerNames = {
+  gpt: 'gpt_6.3_astra_requirements_review_xhigh',
+  glm: 'glm_5.4_requirements_review_high',
+  ds: 'ds_4.1_flash_requirements_review_high',
+};
+const dsRoleNames = [
+  'ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', requirementsReviewerNames.ds,
 ];
 const bracketedTables = [
   '[hooks.state."browser@openai-bundled:plugin.json#hooks[0]:stop:0:0"]',
@@ -91,6 +95,48 @@ const testModelBindings = {
   glm_main: 'test-glm/GLM-5.4',
   ds_flash: 'test-deepseek/deepseek-v4.1-flash',
 };
+const glmModels = {
+  'glm_5.3_flash_low': testModelBindings.glm_flash,
+  'glm_5.3_flash_high': testModelBindings.glm_flash,
+  'glm_5.3_flash_max': testModelBindings.glm_flash,
+  'glm_5.4_high': testModelBindings.glm_main,
+  'glm_5.4_max': testModelBindings.glm_main,
+  [requirementsReviewerNames.glm]: testModelBindings.glm_main,
+};
+const glmRoleNames = Object.keys(glmModels);
+
+async function assertInstalledRequirementsReviewer(home, preset, model, { suffix = '', annotated = false } = {}) {
+  const skill = await readFile(path.join(home, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
+  assert.doesNotMatch(skill, /_design_|visual-aesthetics|界面设计角色|界面复审/);
+  const name = requirementsReviewerNames[preset] + suffix;
+  const codex = preset === 'gpt';
+  const file = codex ? path.join('ai-vibecode-superpower', `${name}.toml`) : `${name}.md`;
+  const role = (await readFile(path.join(home, 'agents', file), 'utf8')).replaceAll('\r\n', '\n');
+  const source = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  const routes = skill.split(/\r?\n/).filter((line) => line.startsWith(`- \`${name}\`：`));
+  assert.equal(routes.length, 1, `expected one workflow entry for ${name}`);
+  const description = role.match(/^description(?: = |: )"(.+)"$/m)?.[1];
+  for (const text of [description, routes[0]]) {
+    assert.match(text, /需求评审/, `missing duty for ${name}`);
+    if (annotated) assert.ok(text.endsWith(`（model: ${model}）`), `wrong model annotation for ${name}`);
+    else assert.doesNotMatch(text, /（model:/, `unexpected annotation for ${name}`);
+  }
+  let body;
+  if (codex) {
+    assert.equal(role.match(/^name = "(.+)"$/m)?.[1], name);
+    assert.equal(role.match(/^model = "(.+)"$/m)?.[1], model);
+    assert.match(role, /^model_reasoning_effort = "xhigh"$/m);
+    assert.match(role, /^sandbox_mode = "read-only"$/m);
+    body = role.match(/^developer_instructions = """\n([\s\S]*?)\n"""$/m)?.[1];
+  } else {
+    assert.equal(role.match(/^name: (.+)$/m)?.[1], name);
+    assert.equal(role.match(/^model: "(.+)"$/m)?.[1], model);
+    assert.match(role, /^thoughtLevel: high$/m);
+    assert.deepEqual(role.match(/^tools: .*$/gm), ['tools: [Read]']);
+    body = role.match(/^---\n[\s\S]*?\n---\n\n([\s\S]*)$/)?.[1];
+  }
+  assert.equal(body?.trimEnd(), source.replaceAll('\r\n', '\n').trimEnd(), `stale role body: ${name}`);
+}
 
 async function seedModelBindings(home, overrides = {}) {
   const dir = path.join(home, '.ai-vibecode-superpower');
@@ -101,26 +147,26 @@ async function seedModelBindings(home, overrides = {}) {
   await writeFile(path.join(dir, 'model-bindings.toml'), lines.join('\n') + '\n');
 }
 
-const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'visual-aesthetics', 'deep-dive-review', 'test-strategy', 'security-audit'];
+const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'deep-dive-review', 'test-strategy', 'security-audit'];
 
 async function assertSharedSkillsDeployed(skillsDir, client) {
   for (const name of [...sharedSkillNames, 'orchestrate-model-workflow']) {
     assert.match(await readFile(path.join(skillsDir, name, 'SKILL.md'), 'utf8'), /^---/);
   }
-  assert.match(await readFile(path.join(skillsDir, 'visual-aesthetics', 'references', 'design-principles.md'), 'utf8'), /^# /);
+  assert.ok(!(await readdir(skillsDir)).includes('visual-aesthetics'), 'unexpected visual skill in fresh home');
   const deepDiveDir = path.join(skillsDir, 'deep-dive-review');
   const sourceDeepDiveDir = path.join(repository, 'shared', 'skills', 'deep-dive-review');
   const deepDiveRefs = ['attack-matrix.md', 'attacker-brief.md', 'ledger-template.md', 'review-round.md', 'verifier-protocol.md'];
   const deepDiveSkill = await readFile(path.join(deepDiveDir, 'SKILL.md'), 'utf8');
-  assert.equal(deepDiveSkill, await readFile(path.join(sourceDeepDiveDir, 'SKILL.md'), 'utf8'));
+  assert.equal(deepDiveSkill.replaceAll('\r\n', '\n'), (await readFile(path.join(sourceDeepDiveDir, 'SKILL.md'), 'utf8')).replaceAll('\r\n', '\n'));
   for (const ref of deepDiveRefs) {
     assert.ok(deepDiveSkill.includes(`](references/${ref})`), `deep-dive-review must link references/${ref}`);
-    assert.equal(await readFile(path.join(deepDiveDir, 'references', ref), 'utf8'),
-      await readFile(path.join(sourceDeepDiveDir, 'references', ref), 'utf8'), `installed deep-dive reference: ${ref}`);
+    assert.equal((await readFile(path.join(deepDiveDir, 'references', ref), 'utf8')).replaceAll('\r\n', '\n'),
+      (await readFile(path.join(sourceDeepDiveDir, 'references', ref), 'utf8')).replaceAll('\r\n', '\n'), `installed deep-dive reference: ${ref}`);
   }
   const strategySkill = await readFile(path.join(skillsDir, 'test-strategy', 'SKILL.md'), 'utf8');
   const sourceStrategyDir = path.join(repository, 'shared', 'skills', 'test-strategy');
-  assert.equal(strategySkill, await readFile(path.join(sourceStrategyDir, 'SKILL.md'), 'utf8'));
+  assert.equal(strategySkill.replaceAll('\r\n', '\n'), (await readFile(path.join(sourceStrategyDir, 'SKILL.md'), 'utf8')).replaceAll('\r\n', '\n'));
   const expectedRefs = (await readdir(path.join(sourceStrategyDir, 'references')))
     .filter((name) => name.endsWith('.md')).sort();
   const installedRefs = (await readdir(path.join(skillsDir, 'test-strategy', 'references')))
@@ -128,7 +174,7 @@ async function assertSharedSkillsDeployed(skillsDir, client) {
   assert.deepEqual(installedRefs, expectedRefs, 'test-strategy references must be installed exactly');
   for (const ref of expectedRefs) {
     const content = await readFile(path.join(skillsDir, 'test-strategy', 'references', ref), 'utf8');
-    assert.equal(content, await readFile(path.join(sourceStrategyDir, 'references', ref), 'utf8'), `installed test-strategy reference: ${ref}`);
+    assert.equal(content.replaceAll('\r\n', '\n'), (await readFile(path.join(sourceStrategyDir, 'references', ref), 'utf8')).replaceAll('\r\n', '\n'), `installed test-strategy reference: ${ref}`);
   }
 
   const auditSkill = await readFile(path.join(skillsDir, 'security-audit', 'SKILL.md'), 'utf8');
@@ -240,6 +286,75 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
+test('requirements review gates implementation and executable plans even for a single file', async () => {
+  const global = await readFile(baseAgents, 'utf8');
+  const workflow = await readFile(skillBase, 'utf8');
+  const scope = markdownSection(workflow, '适用范围');
+  const plan = workflowStage(workflow, 'Plan');
+  assert.match(global, /未获专职需求评审员明确通过，禁止自行或委派实施/);
+  assert.match(scope, /新增功能[^。]*补测试[^。]*运行配置[^。]*实验[^。]*需求、设计或计划[^。]*独立需求评审/);
+  assert.match(scope, /单文件小改[^。]*不能拆分规避/);
+  assert.match(scope, /未通过只交付草案和缺口，通过也不自动开始实施/);
+  assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
+  assert.match(plan, /只有明确“通过”且无阻断项才可放行/);
+  assert.match(plan, /缺证、不通过或有条件通过[^。]*重新独立评审/);
+  assert.match(plan, /不得用计划中自填的结论代签/);
+  assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
+  assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段[^。]*单独评审/);
+});
+
+test('requirements review survives delegation, recovery, stale approvals and missing model matches', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  const work = workflowStage(workflow, 'Work');
+  const recovery = markdownSection(workflow, '错误与恢复');
+  assert.match(work, /自行实施、派发、转派、接手或返工前[^。]*本阶段有效的需求评审通过记录/);
+  assert.match(work, /写入前复核阶段、版本和范围，不符则停止/);
+  assert.match(work, /关键假设[^。]*验收口径[^。]*结论失效[^。]*回到 Plan 重评/);
+  assert.match(recovery, /需求评审不适用下述通用回退和自查放行/);
+  assert.match(recovery, /仅可另派符合当前模型路由的独立只读需求评审员/);
+  assert.match(recovery, /无匹配角色[^。]*超时、结论缺失[^。]*不得自行放行/);
+  assert.match(recovery, /中断恢复、并行拆分和主代理接手[^。]*重新核对/);
+  for (const preset of Object.keys(requirementsReviewerNames)) {
+    const dir = path.join(presetsRoot, preset);
+    const blocks = (await readFile(path.join(dir, 'preset.toml'), 'utf8')).split(/\[\[(?:zcode|codex)\.role\]\]/);
+    for (const block of blocks.filter((item) => /^readonly = false$/m.test(item))) {
+      const id = block.match(/^id = "(.+)"$/m)[1];
+      const body = await readFile(path.join(dir, 'roles', id + '.md'), 'utf8');
+      assert.match(body, /核对需求评审通过记录，缺失、失效或范围不符就停止并交回/, preset + '/' + id);
+    }
+  }
+});
+
+test('requirements reviewer checks feasibility and traceability without writing or self-approving', async () => {
+  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  assert.match(body, /始终只读[^。]*不编辑任何文件[^。]*不做实验[^。]*不派生/);
+  assert.match(body, /独立核对[^。]*源码、配置、调用方及测试/);
+  assert.match(body, /未参与讨论的开发者[^。]*无需临场猜测关键决策/);
+  assert.match(body, /需求正确性[^\n]*误解、遗漏和过度设计/);
+  assert.match(body, /技术可行性[^\n]*关键假设[^\n]*最小验证[^\n]*不能放行/);
+  assert.match(body, /项目适配性[^\n]*插件边界[^\n]*复用/);
+  assert.match(body, /改造成本[^\n]*模块及数量[^\n]*成本明显更低/);
+  assert.match(body, /影响范围[^\n]*调用方、数据和外部接口/);
+  assert.match(body, /设计完整性[^\n]*数据结构[^\n]*状态转换、异常行为/);
+  assert.match(body, /兼容与迁移[^\n]*新安装[^\n]*升级[^\n]*历史数据[^\n]*回滚/);
+  assert.match(body, /测试完整性[^\n]*正常、异常、边界和回归/);
+  assert.match(body, /阶段合理性[^\n]*运行观察[^\n]*前一阶段实际结果/);
+  assert.match(await readFile(skillBase, 'utf8'), /本项目、本需求和独立评审任务的原始回复/);
+  assert.match(body, /关键文件、函数或类型及其调用方[^。]*拟新增定义/);
+  assert.match(body, /配置核对默认值[^。]*实际生效值/);
+  assert.match(body, /定量要求[^。]*基线或对照[^。]*测量条件和方法/);
+  assert.match(body, /需求追到任务[^。]*预期断言[^。]*反查每项改动/);
+  assert.match(body, /首行只写“通过”或“不通过”/);
+  assert.match(body, /缺少决定性证据，一律不通过/);
+  assert.match(body, /最小补齐动作、责任方和解除条件/);
+  const planner = path.join(repository, 'shared', 'skills', 'project-doc-planner');
+  const template = await readFile(path.join(planner, 'references', 'templates', 'plan-template.md'), 'utf8');
+  assert.match(template, /当前阶段和版本的原始结论[^。]*自填“通过”不能作为实施依据/);
+  assert.match(template, /代码依据[^。\n]*关键定义、函数及其调用方/);
+  const deepDive = await readFile(path.join(repository, 'shared', 'skills', 'deep-dive-review', 'SKILL.md'), 'utf8');
+  assert.match(deepDive, /修复或写入项目测试[^。]*通过独立需求评审/);
+});
+
 test('write tiers delegate simple writes to the write_medium leaf executor', async () => {
   for (const id of ['write_xhigh', 'write_max']) {
     const body = await readFile(path.join(presetGptRoles, `${id}.md`), 'utf8');
@@ -258,7 +373,7 @@ test('write tiers delegate simple writes to the write_medium leaf executor', asy
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 27);
+  assert.equal(lines.length, 24);
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
@@ -279,6 +394,9 @@ test('shared role bodies match every generated preset copy', async () => {
   const targetText = (await readFile(path.join(sharedBodiesRoot, 'targets.txt'), 'utf8')).trim();
   assert.ok(targetText, 'shared body targets must not be empty');
   const targets = targetText.split(/\r?\n/);
+  for (const preset of ['gpt', 'glm', 'ds']) {
+    assert.ok(targets.includes(`${preset}/roles/requirements_review_high.md`), `missing reviewer sync target: ${preset}`);
+  }
   for (const target of targets) {
     const source = await readFile(path.join(sharedBodiesRoot, path.basename(target)), 'utf8');
     const copy = await readFile(path.join(presetsRoot, ...target.split('/')), 'utf8');
@@ -345,15 +463,14 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
   await checkRoleBodySynchronization(powerInstaller, ['pwsh.exe', '-NoLogo', '-NoProfile', '-File']);
 });
 
-test('all twelve gpt preset roles carry model routing fields', async () => {
+test('all eleven gpt preset roles carry model routing fields', async () => {
   const expectedAllocation = {
     scan_low: { model: 'gpt-6.2-sol', nativeEffort: 'low', name: 'gpt_6.2_sol_scan_low' },
     evidence_high: { model: 'gpt-6.2-sol', nativeEffort: 'high', name: 'gpt_6.2_sol_evidence_high' },
     write_medium: { model: 'gpt-6.3-astra', nativeEffort: 'medium', readonly: 'false', name: 'gpt_6.3_astra_write_medium' },
     write_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', readonly: 'false', name: 'gpt_6.3_astra_write_high' },
     review_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', name: 'gpt_6.3_astra_review_high' },
-    design_high: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: 'gpt_6.3_astra_design_xhigh' },
-    design_review_high: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.3_astra_design_review_xhigh' },
+    requirements_review_high: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: requirementsReviewerNames.gpt },
     forensics_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh', name: 'gpt_6.2_sol_forensics_xhigh' },
     write_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.3_astra_write_xhigh' },
     write_max: { model: 'gpt-6.3-astra', nativeEffort: 'max', readonly: 'false', name: 'gpt_6.3_astra_write_max' },
@@ -362,7 +479,7 @@ test('all twelve gpt preset roles carry model routing fields', async () => {
   };
   const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
   const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 12);
+  assert.equal(blocks.length, 11);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
@@ -563,63 +680,27 @@ test('every review role answers the checklist attached to the dispatch', async (
   }
 });
 
-test('design proposal and review roles have separate duties and task-based routing', async () => {
-  const proposal = (await readFile(path.join(sharedBodiesRoot, 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n');
-  const review = (await readFile(path.join(sharedBodiesRoot, 'design_review_high.md'), 'utf8')).replaceAll('\r\n', '\n');
-  for (const preset of ['glm', 'gpt', 'ds']) {
-    const presetText = await readFile(path.join(presetsRoot, preset, 'preset.toml'), 'utf8');
-    const blocks = presetText.split(/\[\[(?:zcode|codex)\.role\]\]/).slice(1);
-    const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
-    const proposalBlock = blocks.find((candidate) => field(candidate, 'id') === 'design_high');
-    const reviewBlock = blocks.find((candidate) => field(candidate, 'id') === 'design_review_high');
-    assert.ok(proposalBlock, `missing design role: ${preset}`);
-    assert.ok(reviewBlock, `missing design review role: ${preset}`);
-    const effortOf = (block) => field(block, 'effort') ?? field(block, 'model_reasoning_effort');
-    const expectedEffort = preset === 'gpt' ? 'xhigh' : 'deep';
-    assert.equal(effortOf(proposalBlock), expectedEffort, `proposal effort mismatch: ${preset}`);
-    assert.equal(effortOf(reviewBlock), expectedEffort, `review effort mismatch: ${preset}`);
-    assert.equal(field(proposalBlock, 'model'), field(reviewBlock, 'model'), `model mismatch: ${preset}`);
-    assert.match(proposalBlock, /^readonly = true$/m, `proposal must be readonly: ${preset}`);
-    if (preset === 'gpt') assert.doesNotMatch(proposalBlock, /^tools = /m);
-    else assert.match(proposalBlock, /^tools = \["Read"\]$/m, `proposal tools mismatch: ${preset}`);
-    assert.match(reviewBlock, /^readonly = false$/m, `review must inherit host tools: ${preset}`);
-    assert.doesNotMatch(reviewBlock, /^tools = /m);
-    assert.match(field(proposalBlock, 'skill_desc'), /界面设计定案/);
-    assert.match(field(reviewBlock, 'skill_desc'), /界面设计复审/);
-    for (const [id, body] of [['design_high', proposal], ['design_review_high', review]]) {
-      assert.equal((await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8')).replaceAll('\r\n', '\n'), body, `stale ${id} body: ${preset}`);
-    }
+test('workflow omits UI design roles and visual skills while preserving functional checks', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  assert.doesNotMatch(workflow, /界面设计|界面复审|界面定案|视觉重构|设计模式|主任务脚本|visual-aesthetics/);
+  assert.match(workflowStage(workflow, 'Work'), /授权环境[^。]*操作和状态反馈/);
+  const references = path.join(repository, 'shared', 'skills', 'project-doc-planner', 'references');
+  const standards = await readFile(path.join(references, 'development-standards.md'), 'utf8');
+  assert.doesNotMatch(standards, /营销页|装饰标题|大面积渐变|页面结构保持稳定/);
+  assert.match(standards, /关键状态必须有可读文字/);
+  assert.doesNotMatch(await readFile(path.join(references, 'doc-architecture.md'), 'utf8'), /样式规范\.md/);
+  for (const dir of [sharedBodiesRoot, ...Object.keys(requirementsReviewerNames).map(p => path.join(presetsRoot, p, 'roles'))]) {
+    assert.ok(!(await readdir(dir)).some(name => name.startsWith('design_')), dir);
   }
-  for (const required of ['主任务脚本', '入口', '组件', '视口', '截图']) {
-    assert.ok(proposal.includes(required), `proposal must state: ${required}`);
+  for (const dir of ['shared/skills', 'codex-global-config/skill-assets']) {
+    assert.ok(!(await readdir(path.join(repository, dir))).includes('visual-aesthetics'), dir);
   }
-  assert.match(proposal, /每一步的操作与预期可见反馈/);
-  for (const required of ['冷看', '任务走查', '清单走查', '没有截图时', 'Unverified', '不编辑项目文件']) {
-    assert.ok(review.includes(required), `review must state: ${required}`);
+  for (const file of [powerInstaller, posixInstaller, path.join(repository, 'README.md')]) {
+    assert.doesNotMatch(await readFile(file, 'utf8'), /visual-aesthetics/);
   }
-  assert.equal([...review.matchAll(/^\| (?:[1-9]|1[0-2]) \|/gm)].length, 12, 'the review retains all 12 checklist items');
-  assert.match(review, /^1\. 冷看[\s\S]*^2\. 任务走查[\s\S]*^3\. 清单走查/m,
-    'design review must run cold look, task walkthrough, then checklist in order');
-  assert.match(review, /逐步对照预期反馈[^。]*实际操作、可见结果和对应截图/);
-  assert.match(review, /只操作派发允许的数据/);
-  assert.match(review, /未说明环境或数据范围[^。]*只操作本次走查自己创建的数据[^。]*明确限制优先/);
-  assert.match(review, /会影响环境外部的操作[^。]*，须先获得明确授权。/);
-  assert.doesNotMatch(review, /不受操作限制/);
-  const skill = await readFile(skillBase, 'utf8');
-  assert.match(skill, /只做设计时[^。]*定案角色/);
-  assert.match(skill, /只评已有界面时[^。]*复审角色/);
-  assert.match(skill, /新交互流程时[^。]*独立的复审实例/);
-  assert.match(skill, /局部修改按影响验证/);
-  assert.match(skill, /两个界面专职角色[^。]*不参与通用取证、复审与写入的回退/);
-  assert.match(workflowStage(skill, 'Plan'), /主任务脚本[^。]*目标视口和关键状态/);
-  const critique = workflowStage(skill, 'Critique');
-  assert.match(critique, /派发界面复审时[^。]*走查环境与可操作的数据范围[^。]*脚本[^。]*截图/);
-  assert.match(critique, /仅评已有界面且无脚本时[^。]*由复审者按需求拟定/);
-  assert.match(critique, /复审者在授权范围内实际走查/);
-  assert.match(critique, /设计复审不替代通用复审[，。；]需要时另行派发/, 'design review must not replace the general review');
 });
 
-test('glm preset keeps seven roles with model routing and cross references', async () => {
+test('glm preset keeps six roles with model routing and cross references', async () => {
   const presetText = await readFile(path.join(presetsRoot, 'glm', 'preset.toml'), 'utf8');
   assert.match(presetText, /\[zcode\]\r?\nmodel = "local:glm_flash"/);
   const expectedAllocation = {
@@ -628,11 +709,10 @@ test('glm preset keeps seven roles with model routing and cross references', asy
     flash_max: { name: 'glm_5.3_flash_max', model: null, effort: 'max', readonly: false },
     review_high: { name: 'glm_5.4_high', model: 'local:glm_main', effort: 'deep', readonly: true },
     review_max: { name: 'glm_5.4_max', model: 'local:glm_main', effort: 'max', readonly: true },
-    design_high: { name: 'glm_5.4_design_high', model: 'local:glm_main', effort: 'deep', readonly: true },
-    design_review_high: { name: 'glm_5.4_design_review_high', model: 'local:glm_main', effort: 'deep', readonly: false }
+    requirements_review_high: { name: requirementsReviewerNames.glm, model: 'local:glm_main', effort: 'deep', readonly: true },
   };
   const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 7);
+  assert.equal(blocks.length, 6);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
@@ -644,6 +724,7 @@ test('glm preset keeps seven roles with model routing and cross references', asy
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
     assert.doesNotMatch(block, /^thoughtLevel = /m, `native effort must be absent: ${id}`);
+    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read"\]$/m);
   }
   const lowBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'flash_low.md'), 'utf8');
   assert.match(lowBody, /建议升级到 `\{\{role:flash_high\}\}` 取证/);
@@ -651,18 +732,17 @@ test('glm preset keeps seven roles with model routing and cross references', asy
   assert.match(reviewHighBody, /升级到 `\{\{role:review_max\}\}` 复审/);
 });
 
-test('ds preset keeps five roles on a single model with max carrying review duty', async () => {
+test('ds preset keeps four roles on a single model with max carrying review duty', async () => {
   const presetText = await readFile(path.join(presetsRoot, 'ds', 'preset.toml'), 'utf8');
   assert.match(presetText, /\[zcode\]\r?\nmodel = "local:ds_flash"/);
   const expectedAllocation = {
     flash_low: { name: 'ds_4.1_flash_low', effort: 'basic', readonly: true },
     flash_high: { name: 'ds_4.1_flash_high', effort: 'deep', readonly: true },
     flash_max: { name: 'ds_4.1_flash_max', effort: 'max', readonly: false },
-    design_high: { name: 'ds_4.1_flash_design_high', effort: 'deep', readonly: true },
-    design_review_high: { name: 'ds_4.1_flash_design_review_high', effort: 'deep', readonly: false }
+    requirements_review_high: { name: requirementsReviewerNames.ds, effort: 'deep', readonly: true },
   };
   const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 5);
+  assert.equal(blocks.length, 4);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
@@ -672,6 +752,7 @@ test('ds preset keeps five roles on a single model with max carrying review duty
     assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
+    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read"\]$/m);
   }
   assert.match(field(blocks.find((c) => field(c, 'id') === 'flash_max'), 'skill_desc'), /复审时派发全新实例/);
   const lowBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_low.md'), 'utf8');
@@ -908,14 +989,9 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     );
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml')).sort();
-    assert.equal(roleFiles.length, 12);
+    assert.equal(roleFiles.length, 11);
+    await assertInstalledRequirementsReviewer(codexHome, 'gpt', 'gpt-6.3-astra');
     assert.match(await readFile(path.join(roleDir, 'gpt_6.3_astra_write_high.toml'), 'utf8'), /^name = "gpt_6\.3_astra_write_high"$/m);
-    const designRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_xhigh.toml'), 'utf8');
-    assert.match(designRole, /^sandbox_mode = "read-only"$/m);
-    assert.match(designRole, /^model_reasoning_effort = "xhigh"$/m);
-    const designReviewRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_review_xhigh.toml'), 'utf8');
-    assert.match(designReviewRole, /^sandbox_mode = "danger-full-access"$/m);
-    assert.match(designReviewRole, /^model_reasoning_effort = "xhigh"$/m);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
@@ -951,11 +1027,11 @@ test('PowerShell installer removes stale managed agents when switching presets',
     assert.equal((await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], { env })).code, 0);
     const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
     assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
-    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
+    for (const role of glmRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
     assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
     assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
     const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
-    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
+    assert.deepEqual(managed.trim().split('\n'), [...glmRoleNames].sort().map((role) => `${role}.md`));
     const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
     assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
   } finally {
@@ -980,11 +1056,11 @@ test('POSIX installer removes stale managed agents when switching presets', asyn
     await assertZcodeSkillsPreserved(zcodeHome);
     const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
     assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
-    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
+    for (const role of glmRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
     assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
     assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
     const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
-    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
+    assert.deepEqual(managed.trim().split('\n'), [...glmRoleNames].sort().map((role) => `${role}.md`));
     const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
     assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
   } finally {
@@ -1063,19 +1139,14 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     assert.match(installed, /承担写入职责的角色/);
     assert.match(installed, /承担审核职责的角色/);
     assert.doesNotMatch(installed, /<!-- preset-roles -->/);
-    assert.match(installed, /gpt_6\.3_astra_design_xhigh/);
-    assert.match(installed, /gpt_6\.3_astra_design_review_xhigh/);
     assert.ok(
       await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       'codex skill assets must be installed'
     );
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
-    assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 12);
-    const proposalRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_xhigh.toml'), 'utf8');
-    const reviewRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_review_xhigh.toml'), 'utf8');
-    assert.match(proposalRole, /^sandbox_mode = "read-only"$/m);
-    assert.match(reviewRole, /^sandbox_mode = "danger-full-access"$/m);
+    assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 11);
+    await assertInstalledRequirementsReviewer(codexHome, 'gpt', 'gpt-6.3-astra');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
     assert.doesNotMatch(agents, /ZCODE_HOME/);
@@ -1275,27 +1346,12 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
       'zcode install must not ship codex skill assets'
     );
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
-    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
-    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 7);
-    const glmModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-      'glm_5.4_design_high': testModelBindings.glm_main,
-      'glm_5.4_design_review_high': testModelBindings.glm_main,
-    };
+    assert.deepEqual(agentFiles.sort(), glmRoleNames.map((role) => `${role}.md`).sort());
+    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main);
     for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
     }
-    const designAgent = await readFile(path.join(zcodeHome, 'agents', 'glm_5.4_design_high.md'), 'utf8');
-    assert.match(designAgent, /^color: pink$/m);
-    assert.match(designAgent, /^thoughtLevel: high$/m);
-    assert.match(designAgent, /^tools: \[Read\]$/m);
-    const designReviewAgent = await readFile(path.join(zcodeHome, 'agents', 'glm_5.4_design_review_high.md'), 'utf8');
-    assert.doesNotMatch(designReviewAgent, /^tools:/m);
     const docsReadme = await readFile(path.join(zcodeHome, 'docs', 'README.md'), 'utf8');
     assert.match(docsReadme, /ZCode 全局参考文档/);
     const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
@@ -1348,25 +1404,12 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
     );
     await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
-    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
-    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 7);
-    const glmModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-      'glm_5.4_design_high': testModelBindings.glm_main,
-      'glm_5.4_design_review_high': testModelBindings.glm_main,
-    };
+    assert.deepEqual(agentFiles.sort(), glmRoleNames.map((role) => `${role}.md`).sort());
+    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main);
     for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
     }
-    const proposalAgent = await readFile(path.join(zcodeHome, 'agents', 'glm_5.4_design_high.md'), 'utf8');
-    const reviewAgent = await readFile(path.join(zcodeHome, 'agents', 'glm_5.4_design_review_high.md'), 'utf8');
-    assert.match(proposalAgent, /^tools: \[Read\]$/m);
-    assert.doesNotMatch(reviewAgent, /^tools:/m);
     const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
     for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
       assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
@@ -1507,9 +1550,10 @@ test('POSIX zcode installer resolves ds local model bindings', async (t) => {
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /rendered 5 roles\./);
+    assert.match(result.stdout, /rendered 4 roles\./);
     assert.doesNotMatch(result.stdout, /provider variants/);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high']) {
+    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
+    for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.match(text, /^model: "test-provider\/deepseek-v4\.1-flash"$/m, `resolved model missing: ${role}`);
     }
@@ -1524,7 +1568,7 @@ test('POSIX zcode installer expands provider variants and routes skill by model'
   const root = await mkdtemp(path.join(repository, '.model-variant-ds-'));
   const home = path.join(root, 'home');
   const zcodeHome = path.join(root, '.zcode');
-  const baseRoles = ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high'];
+  const baseRoles = dsRoleNames;
   try {
     await seedModelBindings(home, {
       ds_flash: 'provider-a/deepseek-v4.1-flash',
@@ -1535,7 +1579,8 @@ test('POSIX zcode installer expands provider variants and routes skill by model'
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /rendered 10 roles\. \(provider variants: b\)/);
+    assert.match(result.stdout, /rendered 8 roles\. \(provider variants: b\)/);
+    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
     const agentsDir = path.join(zcodeHome, 'agents');
     const expectedNames = [
       ...baseRoles.map((role) => `${role}.md`),
@@ -1580,7 +1625,9 @@ test('POSIX zcode installer expands glm variants across role model overrides', a
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const agentsDir = path.join(zcodeHome, 'agents');
-    assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, 14);
+    assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, 12);
+    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main, { annotated: true });
+    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', 'provider-b/GLM-5.4', { suffix: '_b', annotated: true });
     const highVariant = await readFile(path.join(agentsDir, 'glm_5.4_high_b.md'), 'utf8');
     assert.match(highVariant, /^model: "provider-b\/GLM-5\.4"$/m);
     assert.match(highVariant, /（model: provider-b\/GLM-5\.4）/);
@@ -1767,7 +1814,7 @@ test('POSIX zcode installer removes stale provider variants on reinstall', async
   const root = await mkdtemp(path.join(repository, '.model-variant-cleanup-'));
   const home = path.join(root, 'home');
   const zcodeHome = path.join(root, '.zcode');
-  const baseRoles = ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high'];
+  const baseRoles = dsRoleNames;
   try {
     await seedModelBindings(home, {
       ds_flash: 'provider-a/deepseek-v4.1-flash',
@@ -1776,7 +1823,7 @@ test('POSIX zcode installer removes stale provider variants on reinstall', async
     });
     const env = { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) };
     assert.equal((await runResult(shell, ['install.sh', 'zcode', 'ds'], { cwd: repository, env })).code, 0);
-    assert.equal((await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md')).length, 15);
+    assert.equal((await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md')).length, 12);
     await seedModelBindings(home, {
       ds_flash: 'provider-a/deepseek-v4.1-flash',
       ds_flash_b: 'provider-b/deepseek-v4.1-flash',
@@ -1804,7 +1851,7 @@ test('POSIX zcode installer installs only selected provider groups', async (t) =
   const home = path.join(root, 'home');
   const zcodeHome = path.join(root, '.zcode');
   const agentsDir = path.join(zcodeHome, 'agents');
-  const roles = ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high'];
+  const roles = dsRoleNames;
   const agentNames = async () => (await readdir(agentsDir)).filter((name) => name.endsWith('.md')).sort();
   try {
     await seedModelBindings(home, {
@@ -1817,7 +1864,7 @@ test('POSIX zcode installer installs only selected provider groups', async (t) =
     // 只装默认组：无后缀、无标注，未选中的组不生成。
     const defaultOnly = await runResult(shell, ['install.sh', 'zcode', 'ds', '--variants', 'default'], { cwd: repository, env });
     assert.equal(defaultOnly.code, 0, `${defaultOnly.stdout}\n${defaultOnly.stderr}`);
-    assert.match(defaultOnly.stdout, /rendered 5 roles\./);
+    assert.match(defaultOnly.stdout, /rendered 4 roles\./);
     assert.deepEqual(await agentNames(), roles.map((role) => `${role}.md`).sort());
     for (const role of roles) {
       const profile = await readFile(path.join(agentsDir, `${role}.md`), 'utf8');
@@ -1839,7 +1886,7 @@ test('POSIX zcode installer installs only selected provider groups', async (t) =
     // 排除默认组选两个 label：只生成带后缀的副本。
     const labelsOnly = await runResult(shell, ['install.sh', 'zcode', 'ds', '--variants', 'b,c'], { cwd: repository, env });
     assert.equal(labelsOnly.code, 0, `${labelsOnly.stdout}\n${labelsOnly.stderr}`);
-    assert.match(labelsOnly.stdout, /rendered 10 roles\. \(provider variants: b, c; default group not installed\)/);
+    assert.match(labelsOnly.stdout, /rendered 8 roles\. \(provider variants: b, c; default group not installed\)/);
     assert.deepEqual(await agentNames(), [
       ...roles.map((role) => `${role}_b.md`),
       ...roles.map((role) => `${role}_c.md`),
@@ -1872,16 +1919,7 @@ test('POSIX zcode installer resolves glm local bindings including role overrides
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const expectedModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-      'glm_5.4_design_high': testModelBindings.glm_main,
-      'glm_5.4_design_review_high': testModelBindings.glm_main,
-    };
-    for (const [role, expected] of Object.entries(expectedModels)) {
+    for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
     }
@@ -1961,7 +1999,8 @@ test('PowerShell zcode installer resolves ds local model bindings', { skip: proc
       env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high']) {
+    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
+    for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes('model: "test-provider/deepseek-v4.1-flash"'), `resolved model missing: ${role}`);
     }
@@ -1974,7 +2013,7 @@ test('PowerShell zcode installer expands and cleans provider variants', { skip: 
   const root = await mkdtemp(path.join(os.tmpdir(), 'model-variant-powershell-'));
   const home = path.join(root, 'profile');
   const zcodeHome = path.join(root, '.zcode');
-  const baseRoles = ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high'];
+  const baseRoles = dsRoleNames;
   try {
     await seedModelBindings(home, {
       ds_flash: 'provider-a/deepseek-v4.1-flash',
@@ -1985,9 +2024,10 @@ test('PowerShell zcode installer expands and cleans provider variants', { skip: 
     const args = ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'];
     const first = await runResult('pwsh.exe', args, { env });
     assert.equal(first.code, 0, `${first.stdout}\n${first.stderr}`);
-    assert.match(first.stdout, /rendered 15 roles\. \(provider variants: b, c\)/);
+    assert.match(first.stdout, /rendered 12 roles\. \(provider variants: b, c\)/);
+    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
     const agentsDir = path.join(zcodeHome, 'agents');
-    assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, 15);
+    assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, 12);
     assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_low_b.md'), 'utf8'), /^model: "provider-b\/deepseek-v4\.1-flash"$/m);
     assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_low_b.md'), 'utf8'), /ds_4\.1_flash_high_b/);
     const skill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
@@ -2015,7 +2055,7 @@ test('PowerShell zcode installer installs only selected provider groups', { skip
   const home = path.join(root, 'profile');
   const zcodeHome = path.join(root, '.zcode');
   const agentsDir = path.join(zcodeHome, 'agents');
-  const roles = ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', 'ds_4.1_flash_design_high', 'ds_4.1_flash_design_review_high'];
+  const roles = dsRoleNames;
   const agentNames = async () => (await readdir(agentsDir)).filter((name) => name.endsWith('.md')).sort();
   try {
     await seedModelBindings(home, {
@@ -2028,7 +2068,7 @@ test('PowerShell zcode installer installs only selected provider groups', { skip
 
     const defaultOnly = await runResult('pwsh.exe', [...args, '-Variants', 'default'], { env });
     assert.equal(defaultOnly.code, 0, `${defaultOnly.stdout}\n${defaultOnly.stderr}`);
-    assert.match(defaultOnly.stdout, /rendered 5 roles\./);
+    assert.match(defaultOnly.stdout, /rendered 4 roles\./);
     assert.deepEqual(await agentNames(), roles.map((role) => `${role}.md`).sort());
 
     const singleLabel = await runResult('pwsh.exe', [...args, '-Variants', 'b'], { env });
@@ -2039,7 +2079,7 @@ test('PowerShell zcode installer installs only selected provider groups', { skip
     // 排除默认组选两个 label：只生成带后缀的副本，期望角色数按实际文件数校验。
     const labelsOnly = await runResult('pwsh.exe', [...args, '-Variants', 'b,c'], { env });
     assert.equal(labelsOnly.code, 0, `${labelsOnly.stdout}\n${labelsOnly.stderr}`);
-    assert.match(labelsOnly.stdout, /rendered 10 roles\. \(provider variants: b, c; default group not installed\)/);
+    assert.match(labelsOnly.stdout, /rendered 8 roles\. \(provider variants: b, c; default group not installed\)/);
     assert.deepEqual(await agentNames(), [
       ...roles.map((role) => `${role}_b.md`),
       ...roles.map((role) => `${role}_c.md`),
@@ -2249,7 +2289,7 @@ test('POSIX zcode installer resolves local bindings in an external preset', asyn
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
+    for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.match(text, /^model: "test-provider\/deepseek-v4\.1-flash"$/m, `external binding model missing: ${role}`);
     }
@@ -2327,7 +2367,7 @@ test('POSIX zcode installer installs an external preset from the fixed root', as
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /External preset directory:/);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
+    for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.match(text, /^model: "example-provider\/example-model"$/m, `external model missing: ${role}`);
     }
@@ -2355,7 +2395,7 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     assert.match(result.stdout, /External preset directory:/);
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
-    assert.equal(roleFiles.length, 12);
+    assert.equal(roleFiles.length, 11);
     const firstRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_evidence_high.toml'), 'utf8');
     assert.match(firstRole, /^model = "gpt-6\.2-sol"$/m);
   } finally {
@@ -2402,7 +2442,7 @@ test('PowerShell zcode installer installs an external preset from the fixed root
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /External preset directory:/);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
+    for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.match(text, /^model: "example-provider\/example-model"$/m, `external model missing: ${role}`);
     }

@@ -201,23 +201,23 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 | 预设 | 目标宿主 | 单组角色数 | 模型与职责 |
 | --- | --- | ---: | --- |
-| [`gpt`](presets/gpt/preset.toml) | Codex | 14 | luna、terra、sol、astra 分工，无需本地绑定 |
-| [`glm`](presets/glm/preset.toml) | ZCode | 7 | `glm_flash` 用于取证和写入，`glm_main` 用于两种通用审核和两个界面角色 |
-| [`ds`](presets/ds/preset.toml) | ZCode | 5 | 共用 `ds_flash`。通用复审或终审使用 `ds_4.1_flash_max` 的全新实例，两个界面角色独立设置 |
+| [`gpt`](presets/gpt/preset.toml) | Codex | 11 | Sol 取证，Astra 负责写入、需求评审和通用审核，无需本地绑定 |
+| [`glm`](presets/glm/preset.toml) | ZCode | 6 | `glm_flash` 用于取证和写入，`glm_main` 用于需求评审和通用审核 |
+| [`ds`](presets/ds/preset.toml) | ZCode | 4 | 共用 `ds_flash`。通用复审或终审使用 `ds_4.1_flash_max` 的全新实例，需求评审员独立设置 |
 
 每个内置预设只含表中宿主小节。新增模型方案时添加 `presets/<name>/` 并[更新 manifest](#manifest)，在预设描述中列出所需绑定键。若只增加同一逻辑模型的 provider，按[变体规则](#多-provider-变体)更新本地绑定即可。
 
-### 界面设计角色
+### 需求评审员
 
-三个内置预设分别使用[界面设计定案](bodies/design_high.md)和[界面设计复审](bodies/design_review_high.md)两份共享正文。原 `design_high` 名称保留给定案，原先用它复审界面的委派改用同一预设的 `design_review_high`。两个角色沿用原设计角色的模型和推理档位。
+三个内置预设使用[同一份评审标准](bodies/requirements_review_high.md)。ZCode 只开放 `Read`，主代理提供源码、测试、配置和验证记录的位置。Codex 声明 `read-only`，实际权限受[宿主翻译规则](#翻译规则)所述限制。开工检查由[工作流](../skills/orchestrate-model-workflow/SKILL.md#plan)与执行者遵守，不能据此推断宿主会拒绝所有写入工具调用。
 
-定案角色只读取主代理给出的项目规范、相近页面及组件，交付用户操作路径、目标视口和应观察的状态。ZCode 为它显式配置 `tools = ["Read"]`；Codex 渲染 `read-only` 配置，实际权限见上方宿主翻译规则。复审角色保留原有宿主工具，能在授权环境亲自操作、截图，按同一路径核对可见反馈。它只取证和报告，项目修改由实现者完成。主代理按任务选用角色，需要两阶段时使用独立实例。
+外部预设应提供可匹配的专职只读需求评审员。多组安装时，当前模型若没有匹配的需求评审员，需补齐该模型的专职角色或选用可匹配的预设。缺少有效结论时不得实施。
 
 ## 运行时路由约定
 
 派发时核对已安装的角色清单和宿主角色文件。带 `model:` 标注的行只匹配当前会话声明的完整 `providerId/modelId`，未标注的行按职责选择。无匹配时遵循工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)和[错误与恢复](../skills/orchestrate-model-workflow/SKILL.md#错误与恢复)。
 
-例如，多组安装 `glm` 时，即使同属 b 组，绑定到不同模型的取证和复审角色也不会同时匹配同一会话。只安装 b 组时，七个角色都不带标注，按职责选择。
+例如，多组安装 `glm` 时，即使同属 b 组，绑定到不同模型的取证和复审角色也不会同时匹配同一会话。只安装 b 组时，所有角色都不带标注，按职责选择。
 
 ## 迁移
 

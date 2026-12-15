@@ -1,4 +1,4 @@
-description = "GPT 预设：Codex 12 角色，gpt-6.2-sol 承担只读取证，gpt-6.3-astra 承担写入、审核与界面设计。"
+description = "GPT 预设：Codex 11 角色，gpt-6.2-sol 承担只读取证，gpt-6.3-astra 承担写入、需求评审和通用审核。"
 
 [codex]
 
@@ -25,6 +25,14 @@ description = "只读深入取证、复杂预审与升级调查角色。"
 model_reasoning_effort = "xhigh"
 readonly = true
 model = "gpt-6.2-sol"
+
+[[codex.role]]
+id = "requirements_review_high"
+name = "gpt_6.3_astra_requirements_review_xhigh"
+description = "专职只读需求评审员，独立核对项目证据、可行性、范围和验收，判定当前阶段通过或不通过。"
+model_reasoning_effort = "xhigh"
+readonly = true
+model = "gpt-6.3-astra"
 
 [[codex.role]]
 id = "review_high"
@@ -79,23 +87,5 @@ id = "write_max"
 name = "gpt_6.3_astra_write_max"
 description = "受保护写入、执行监管与集成负责人。"
 model_reasoning_effort = "max"
-readonly = false
-model = "gpt-6.3-astra"
-
-[[codex.role]]
-id = "design_high"
-name = "gpt_6.3_astra_design_xhigh"
-description = "界面设计定案：依据项目规范和既有页面确定结构、组件、用户操作路径与验收状态。"
-skill_desc = "界面设计定案；按任务需要在实现前确定结构、组件与用户操作路径。"
-model_reasoning_effort = "xhigh"
-readonly = true
-model = "gpt-6.3-astra"
-
-[[codex.role]]
-id = "design_review_high"
-name = "gpt_6.3_astra_design_review_xhigh"
-description = "界面设计复审：按用户操作路径走查实际页面，以截图和缺陷清单报告问题及修改方向。"
-skill_desc = "界面设计复审；按任务需要走查实际界面并检查截图，不承担界面实现。"
-model_reasoning_effort = "xhigh"
 readonly = false
 model = "gpt-6.3-astra"
