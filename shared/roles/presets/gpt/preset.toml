@@ -1,117 +1,101 @@
-description = "GPT 预设：Codex 14 角色绑定 gpt-6 / gpt-6.1 / gpt-6.2 / gpt-6.3 系列。"
+description = "GPT 预设：Codex 12 角色，gpt-6.2-sol 承担只读取证，gpt-6.3-astra 承担写入、审核与界面设计。"
 
 [codex]
 
 [[codex.role]]
-id = "luna_medium"
-name = "gpt_6_luna_medium"
-description = "只读 Luna/medium 轻量扫描与快速定位角色。"
+id = "scan_low"
+name = "gpt_6.2_sol_scan_low"
+description = "只读快速扫描与定位角色。"
+model_reasoning_effort = "low"
+readonly = true
+model = "gpt-6.2-sol"
+
+[[codex.role]]
+id = "evidence_high"
+name = "gpt_6.2_sol_evidence_high"
+description = "只读取证与实施后预审角色。"
+model_reasoning_effort = "high"
+readonly = true
+model = "gpt-6.2-sol"
+
+[[codex.role]]
+id = "forensics_xhigh"
+name = "gpt_6.2_sol_forensics_xhigh"
+description = "只读深入取证、复杂预审与升级调查角色。"
+model_reasoning_effort = "xhigh"
+readonly = true
+model = "gpt-6.2-sol"
+
+[[codex.role]]
+id = "review_high"
+name = "gpt_6.3_astra_review_high"
+description = "只读常规独立评审与复审角色。"
+model_reasoning_effort = "high"
+readonly = true
+model = "gpt-6.3-astra"
+
+[[codex.role]]
+id = "review_xhigh"
+name = "gpt_6.3_astra_review_xhigh"
+description = "只读复杂定案与深度复审角色。"
+model_reasoning_effort = "xhigh"
+readonly = true
+model = "gpt-6.3-astra"
+
+[[codex.role]]
+id = "final_max"
+name = "gpt_6.3_astra_final_max"
+description = "只读最高强度复审与最终升级验收角色。"
+model_reasoning_effort = "max"
+readonly = true
+model = "gpt-6.3-astra"
+
+[[codex.role]]
+id = "write_medium"
+name = "gpt_6.3_astra_write_medium"
+description = "受控简单写入叶节点。"
 model_reasoning_effort = "medium"
-readonly = true
-model = "gpt-6-luna"
-
-[[codex.role]]
-id = "luna_high"
-name = "gpt_6_luna_high"
-description = "只读 Luna/high 取证与实施后预审角色。"
-effort = "deep"
-readonly = true
-model = "gpt-6-luna"
-
-[[codex.role]]
-id = "luna_xhigh"
-name = "gpt_6_luna_xhigh"
-description = "只读 Luna/xhigh 深入取证与复杂预审角色。"
-model_reasoning_effort = "xhigh"
-readonly = true
-model = "gpt-6-luna"
-
-[[codex.role]]
-id = "luna_max"
-name = "gpt_6_luna_max"
-description = "Luna/max 受控简单写入叶节点。"
-effort = "max"
 readonly = false
-model = "gpt-6-luna"
-
-[[codex.role]]
-id = "terra_high"
-name = "gpt_6.1_terra_high"
-description = "Terra/high 常规契约写入角色。"
-effort = "deep"
-readonly = false
-model = "gpt-6.1-terra"
-
-[[codex.role]]
-id = "terra_xhigh"
-name = "gpt_6.1_terra_xhigh"
-description = "Terra/xhigh 高复杂度契约写入角色。"
-model_reasoning_effort = "xhigh"
-readonly = false
-model = "gpt-6.1-terra"
-
-[[codex.role]]
-id = "terra_max"
-name = "gpt_6.1_terra_max"
-description = "Terra/max 受保护写入、执行监管与集成负责人。"
-effort = "max"
-readonly = false
-model = "gpt-6.1-terra"
-
-[[codex.role]]
-id = "sol_high"
-name = "gpt_6.2_sol_high"
-description = "只读 Sol/high 常规独立评审与复审角色。"
-effort = "deep"
-readonly = true
-model = "gpt-6.2-sol"
-
-[[codex.role]]
-id = "sol_xhigh"
-name = "gpt_6.2_sol_xhigh"
-description = "只读 Sol/xhigh 有界技术定案与常规复审角色。"
-model_reasoning_effort = "xhigh"
-readonly = true
-model = "gpt-6.2-sol"
-
-[[codex.role]]
-id = "astra_high"
-name = "gpt_6.3_astra_high"
-description = "只读 Astra/high 高难技术定案与复杂复审角色。"
-effort = "deep"
-readonly = true
 model = "gpt-6.3-astra"
 
 [[codex.role]]
-id = "astra_xhigh"
-name = "gpt_6.3_astra_xhigh"
-description = "只读 Astra/xhigh 未解根因与升级调查角色。"
-model_reasoning_effort = "xhigh"
-readonly = true
+id = "write_high"
+name = "gpt_6.3_astra_write_high"
+description = "常规契约写入角色。"
+model_reasoning_effort = "high"
+readonly = false
 model = "gpt-6.3-astra"
 
 [[codex.role]]
-id = "astra_max"
-name = "gpt_6.3_astra_max"
-description = "只读 Astra/max 最高强度复审与最终升级验收角色。"
-effort = "max"
-readonly = true
+id = "write_xhigh"
+name = "gpt_6.3_astra_write_xhigh"
+description = "高复杂度契约写入角色。"
+model_reasoning_effort = "xhigh"
+readonly = false
+model = "gpt-6.3-astra"
+
+[[codex.role]]
+id = "write_max"
+name = "gpt_6.3_astra_write_max"
+description = "受保护写入、执行监管与集成负责人。"
+model_reasoning_effort = "max"
+readonly = false
 model = "gpt-6.3-astra"
 
 [[codex.role]]
 id = "design_high"
-name = "gpt_6.2_sol_design_high"
+name = "gpt_6.3_astra_design_xhigh"
 description = "界面设计定案：依据项目规范和既有页面确定结构、组件、用户操作路径与验收状态。"
 skill_desc = "界面设计定案；按任务需要在实现前确定结构、组件与用户操作路径。"
-effort = "deep"
+model_reasoning_effort = "xhigh"
 readonly = true
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 
 [[codex.role]]
 id = "design_review_high"
-name = "gpt_6.2_sol_design_review_high"
+name = "gpt_6.3_astra_design_review_xhigh"
 description = "界面设计复审：按用户操作路径走查实际页面，以截图和缺陷清单报告问题及修改方向。"
 skill_desc = "界面设计复审；按任务需要走查实际界面并检查截图，不承担界面实现。"
-effort = "deep"
+model_reasoning_effort = "xhigh"
 readonly = false
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"

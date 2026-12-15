@@ -240,23 +240,25 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
-test('terra write tiers delegate simple writes to the luna_max leaf executor', async () => {
-  const terraMax = await readFile(path.join(presetGptRoles, 'terra_max.md'), 'utf8');
-  const delegation = terraMax.match(/可直接委派的执行子节点仅限 ([^；。]+)/u);
-  assert.ok(delegation, 'terra_max must list its permitted execution children');
-  assert.equal(delegation[1], '`{{role:luna_max}}`');
-  const lunaMax = await readFile(path.join(presetGptRoles, 'luna_max.md'), 'utf8');
-  const accepted = lunaMax.match(/只接受([^。]+)的直接委派/u);
-  assert.ok(accepted, 'luna_max must define its direct-delegation boundary');
+test('write tiers delegate simple writes to the write_medium leaf executor', async () => {
+  for (const id of ['write_xhigh', 'write_max']) {
+    const body = await readFile(path.join(presetGptRoles, `${id}.md`), 'utf8');
+    const delegation = body.match(/可直接委派的执行子节点仅限 ([^；。]+)/u);
+    assert.ok(delegation, `${id} must list its permitted execution children`);
+    assert.equal(delegation[1], '`{{role:write_medium}}`');
+  }
+  const writeMedium = await readFile(path.join(presetGptRoles, 'write_medium.md'), 'utf8');
+  const accepted = writeMedium.match(/只接受([^。]+)的直接委派/u);
+  assert.ok(accepted, 'write_medium must define its direct-delegation boundary');
   const acceptedWriters = Array.from(accepted[1].matchAll(/\{\{role:([^}]+)\}\}/gu), (match) => match[1]).sort();
-  assert.deepEqual(acceptedWriters, ['terra_high', 'terra_max', 'terra_xhigh'].sort(), 'luna_max must accept exactly the terra write tiers');
+  assert.deepEqual(acceptedWriters, ['write_high', 'write_max', 'write_xhigh'].sort(), 'write_medium must accept exactly the write tiers');
   assert.match(accepted[1], /主代理/);
-  assert.doesNotMatch(accepted[1], /sol/);
+  assert.doesNotMatch(accepted[1], /forensics|review/);
 });
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 29);
+  assert.equal(lines.length, 27);
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
@@ -343,32 +345,29 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
   await checkRoleBodySynchronization(powerInstaller, ['pwsh.exe', '-NoLogo', '-NoProfile', '-File']);
 });
 
-test('all fourteen gpt preset roles carry model routing fields', async () => {
+test('all twelve gpt preset roles carry model routing fields', async () => {
   const expectedAllocation = {
-    luna_medium: { model: 'gpt-6-luna', nativeEffort: 'medium' },
-    luna_high: { model: 'gpt-6-luna', effort: 'deep' },
-    luna_xhigh: { model: 'gpt-6-luna', nativeEffort: 'xhigh' },
-    luna_max: { model: 'gpt-6-luna', effort: 'max', readonly: 'false' },
-    terra_high: { model: 'gpt-6.1-terra', effort: 'deep', readonly: 'false' },
-    terra_xhigh: { model: 'gpt-6.1-terra', nativeEffort: 'xhigh', readonly: 'false' },
-    terra_max: { model: 'gpt-6.1-terra', effort: 'max', readonly: 'false' },
-    sol_high: { model: 'gpt-6.2-sol', effort: 'deep' },
-    sol_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh' },
-    astra_high: { model: 'gpt-6.3-astra', effort: 'deep' },
-    astra_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh' },
-    astra_max: { model: 'gpt-6.3-astra', effort: 'max' },
-    design_high: { model: 'gpt-6.2-sol', effort: 'deep', name: 'gpt_6.2_sol_design_high' },
-    design_review_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' }
+    scan_low: { model: 'gpt-6.2-sol', nativeEffort: 'low', name: 'gpt_6.2_sol_scan_low' },
+    evidence_high: { model: 'gpt-6.2-sol', nativeEffort: 'high', name: 'gpt_6.2_sol_evidence_high' },
+    write_medium: { model: 'gpt-6.3-astra', nativeEffort: 'medium', readonly: 'false', name: 'gpt_6.3_astra_write_medium' },
+    write_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', readonly: 'false', name: 'gpt_6.3_astra_write_high' },
+    review_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', name: 'gpt_6.3_astra_review_high' },
+    design_high: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: 'gpt_6.3_astra_design_xhigh' },
+    design_review_high: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.3_astra_design_review_xhigh' },
+    forensics_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh', name: 'gpt_6.2_sol_forensics_xhigh' },
+    write_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.3_astra_write_xhigh' },
+    write_max: { model: 'gpt-6.3-astra', nativeEffort: 'max', readonly: 'false', name: 'gpt_6.3_astra_write_max' },
+    review_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: 'gpt_6.3_astra_review_xhigh' },
+    final_max: { model: 'gpt-6.3-astra', nativeEffort: 'max', name: 'gpt_6.3_astra_final_max' }
   };
   const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
   const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 14);
+  assert.equal(blocks.length, 12);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
     assert.ok(block, `missing gpt preset role: ${id}`);
-    const tier = id.slice(id.lastIndexOf('_') + 1);
-    const expectedName = expected.name ?? `${expected.model.replaceAll('-', '_')}_${tier}`;
+    const expectedName = expected.name;
     assert.equal(field(block, 'name'), expectedName, `name mismatch: ${id}`);
     assert.ok(field(block, 'description'), `description missing: ${id}`);
     assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
@@ -553,10 +552,9 @@ test('every review role answers the checklist attached to the dispatch', async (
   const reviewRoles = [
     ['glm', 'review_high'],
     ['glm', 'review_max'],
-    ['gpt', 'sol_high'],
-    ['gpt', 'sol_xhigh'],
-    ['gpt', 'astra_high'],
-    ['gpt', 'astra_max'],
+    ['gpt', 'review_high'],
+    ['gpt', 'review_xhigh'],
+    ['gpt', 'final_max'],
     ['ds', 'flash_max']
   ];
   for (const [preset, id] of reviewRoles) {
@@ -576,8 +574,10 @@ test('design proposal and review roles have separate duties and task-based routi
     const reviewBlock = blocks.find((candidate) => field(candidate, 'id') === 'design_review_high');
     assert.ok(proposalBlock, `missing design role: ${preset}`);
     assert.ok(reviewBlock, `missing design review role: ${preset}`);
-    assert.equal(field(proposalBlock, 'effort'), 'deep', `proposal effort mismatch: ${preset}`);
-    assert.equal(field(reviewBlock, 'effort'), 'deep', `review effort mismatch: ${preset}`);
+    const effortOf = (block) => field(block, 'effort') ?? field(block, 'model_reasoning_effort');
+    const expectedEffort = preset === 'gpt' ? 'xhigh' : 'deep';
+    assert.equal(effortOf(proposalBlock), expectedEffort, `proposal effort mismatch: ${preset}`);
+    assert.equal(effortOf(reviewBlock), expectedEffort, `review effort mismatch: ${preset}`);
     assert.equal(field(proposalBlock, 'model'), field(reviewBlock, 'model'), `model mismatch: ${preset}`);
     assert.match(proposalBlock, /^readonly = true$/m, `proposal must be readonly: ${preset}`);
     if (preset === 'gpt') assert.doesNotMatch(proposalBlock, /^tools = /m);
@@ -895,7 +895,7 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const installed = await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installed, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-    assert.match(installed, /- `gpt_6\.1_terra_high`：Terra\/high 常规契约写入角色。/);
+    assert.match(installed, /- `gpt_6\.3_astra_write_high`：常规契约写入角色。/);
     assert.doesNotMatch(installed, /<!-- preset-roles -->/);
     assert.doesNotMatch(installed, /<!-- @/);
     assert.doesNotMatch(installed, /\{\{/);
@@ -908,14 +908,14 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     );
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml')).sort();
-    assert.equal(roleFiles.length, 14);
-    assert.match(await readFile(path.join(roleDir, 'gpt_6.1_terra_high.toml'), 'utf8'), /^name = "gpt_6\.1_terra_high"$/m);
-    const designRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_high.toml'), 'utf8');
+    assert.equal(roleFiles.length, 12);
+    assert.match(await readFile(path.join(roleDir, 'gpt_6.3_astra_write_high.toml'), 'utf8'), /^name = "gpt_6\.3_astra_write_high"$/m);
+    const designRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_xhigh.toml'), 'utf8');
     assert.match(designRole, /^sandbox_mode = "read-only"$/m);
-    assert.match(designRole, /^model_reasoning_effort = "high"$/m);
-    const designReviewRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_review_high.toml'), 'utf8');
+    assert.match(designRole, /^model_reasoning_effort = "xhigh"$/m);
+    const designReviewRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_review_xhigh.toml'), 'utf8');
     assert.match(designReviewRole, /^sandbox_mode = "danger-full-access"$/m);
-    assert.match(designReviewRole, /^model_reasoning_effort = "high"$/m);
+    assert.match(designReviewRole, /^model_reasoning_effort = "xhigh"$/m);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
@@ -1063,17 +1063,17 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     assert.match(installed, /承担写入职责的角色/);
     assert.match(installed, /承担审核职责的角色/);
     assert.doesNotMatch(installed, /<!-- preset-roles -->/);
-    assert.match(installed, /gpt_6\.2_sol_design_high/);
-    assert.match(installed, /gpt_6\.2_sol_design_review_high/);
+    assert.match(installed, /gpt_6\.3_astra_design_xhigh/);
+    assert.match(installed, /gpt_6\.3_astra_design_review_xhigh/);
     assert.ok(
       await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       'codex skill assets must be installed'
     );
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
-    assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 14);
-    const proposalRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_high.toml'), 'utf8');
-    const reviewRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_review_high.toml'), 'utf8');
+    assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 12);
+    const proposalRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_xhigh.toml'), 'utf8');
+    const reviewRole = await readFile(path.join(roleDir, 'gpt_6.3_astra_design_review_xhigh.toml'), 'utf8');
     assert.match(proposalRole, /^sandbox_mode = "read-only"$/m);
     assert.match(reviewRole, /^sandbox_mode = "danger-full-access"$/m);
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
@@ -2355,9 +2355,9 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     assert.match(result.stdout, /External preset directory:/);
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
-    assert.equal(roleFiles.length, 14);
-    const firstRole = await readFile(path.join(roleDir, 'gpt_6_luna_high.toml'), 'utf8');
-    assert.match(firstRole, /^model = "gpt-6-luna"$/m);
+    assert.equal(roleFiles.length, 12);
+    const firstRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_evidence_high.toml'), 'utf8');
+    assert.match(firstRole, /^model = "gpt-6\.2-sol"$/m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
