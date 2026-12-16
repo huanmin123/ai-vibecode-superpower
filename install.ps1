@@ -390,7 +390,7 @@ function Expand-ModelVariants([hashtable]$Preset, [string]$HostSection, [hashtab
         $role['__origDescription'] = $origDescription
         $role['__origSkillDesc'] = $origSkillDesc
         if ($role.Contains('description')) { $role['description'] = $origDescription + "（model: $model）" }
-        $role['skill_desc'] = $origSkillDesc + "（model: $model）"
+        $role['skill_desc'] = $origSkillDesc + "（group: default）（model: $model）"
     }
     $baseRoles = @($roles)
     $variantIds = [hashtable]::new([StringComparer]::Ordinal)
@@ -421,7 +421,7 @@ function Expand-ModelVariants([hashtable]$Preset, [string]$HostSection, [hashtab
             $clone['refSuffix'] = '_' + $label
             $clone['refVariantIds'] = $variantIds
             if ($role.Contains('description')) { $clone['description'] = [string]$role.__origDescription + "（model: $model）" }
-            $clone['skill_desc'] = [string]$role.__origSkillDesc + "（model: $model）"
+            $clone['skill_desc'] = [string]$role.__origSkillDesc + "（group: ${label}）（model: $model）"
             $roles.Add($clone)
         }
     }

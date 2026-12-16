@@ -1062,7 +1062,7 @@ expand_model_variants() {
                     pset "P_R${vx_role}_description" "${vx_orig_desc}（model: ${vx_model}）"
                     pset "P_R${vx_role}_SET_description" 1
                 fi
-                pset "P_R${vx_role}_skill_desc" "${vx_orig_skill}（model: ${vx_model}）"
+                pset "P_R${vx_role}_skill_desc" "${vx_orig_skill}（group: default）（model: ${vx_model}）"
                 pset "P_R${vx_role}_SET_skill_desc" 1
             fi
         fi
@@ -1173,7 +1173,7 @@ expand_model_variants() {
                         pset "P_R${vx_new}_description" "${vx_orig_desc}（model: ${vx_model}）"
                         pset "P_R${vx_new}_SET_description" 1
                     fi
-                    pset "P_R${vx_new}_skill_desc" "${vx_orig_skill}（model: ${vx_model}）"
+                    pset "P_R${vx_new}_skill_desc" "${vx_orig_skill}（group: ${vx_label}）（model: ${vx_model}）"
                     pset "P_R${vx_new}_SET_skill_desc" 1
                     if [ "$(pget "P_R${vx_role}_SET_body")" = 1 ]; then
                         vx_body_rel=$(pget "P_R${vx_role}_body")

@@ -90,7 +90,7 @@ glm_main   = "<your-glm-plan>/GLM-5.4"
 2. **再查选中的值。** 绑定值须非空，不得以 `local:` 开头或包含控制字符。ZCode 还要求 `providerId/modelId`，按第一个 `/` 分隔，两部分均非空且不含空白。未使用的值不做模型格式校验。
 3. **修改后重装。** 账号、套餐、provider 或模型 ID 变化时，更新本机绑定并重跑安装即可。绑定文件由用户维护，安装器不会改写，文件不提交、不参与 manifest 校验。
 
-多组安装会把绑定值写入角色描述和工作流清单。避免在值中使用 `{{` 或 `<ZCODE_HOME>`、`<CODEX_HOME>`、`<GLOBAL_HOME>`、`$(ZCODE_HOME)` 等占位符，以免渲染时被拒绝或改写。
+多组安装会把绑定值写入角色描述和工作流清单。清单还会在模型标注前写明所选组，例如 `（group: b）（model: provider-b/GLM-5.4）`。避免在值中使用 `{{` 或 `<ZCODE_HOME>`、`<CODEX_HOME>`、`<GLOBAL_HOME>`、`$(ZCODE_HOME)` 等占位符，以免渲染时被拒绝或改写。
 
 ### 多 provider 变体
 
@@ -209,15 +209,18 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 ### 需求评审员
 
-三个内置预设使用[同一份评审标准](bodies/requirements_review_high.md)。ZCode 只开放 `Read`，主代理提供源码、测试、配置和验证记录的位置。Codex 声明 `read-only`，实际权限受[宿主翻译规则](#翻译规则)所述限制。开工检查由[工作流](../skills/orchestrate-model-workflow/SKILL.md#plan)与执行者遵守，不能据此推断宿主会拒绝所有写入工具调用。
+三个内置预设使用[同一份评审标准](bodies/requirements_review_high.md)。[工作流](../skills/orchestrate-model-workflow/SKILL.md#阶段要求)负责交接可核对的证据、限定复评范围和检查开工条件。需求评审和实施后复审分别独立判断。同一阶段返工时，随任务传递原问题、变更和验证依据，避免从头调查。
+
+- ZCode 的专职需求评审员仅开放 [`Read`、`Glob` 和 `Grep`](https://zcode.z.ai/cn/docs/subagents)，可读文件、定位路径和检索内容。其他内置只读角色可通过默认工具运行只读检索命令。DS 兼任写入和复审的角色继承宿主工具，复审时由全新实例遵守只读职责。
+- Codex 的只读角色声明 `read-only`，检索受父会话实际权限约束。两端的职责声明都不能单独证明工具隔离，见[翻译规则](#翻译规则)。
 
 外部预设应提供可匹配的专职只读需求评审员。多组安装时，当前模型若没有匹配的需求评审员，需补齐该模型的专职角色或选用可匹配的预设。缺少有效结论时不得实施。
 
 ## 运行时路由约定
 
-派发时核对已安装的角色清单和宿主角色文件。带 `model:` 标注的行只匹配当前会话声明的完整 `providerId/modelId`，未标注的行按职责选择。无匹配时遵循工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)和[错误与恢复](../skills/orchestrate-model-workflow/SKILL.md#错误与恢复)。
+派发时按工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)核对已安装的清单和角色文件。取证和预审只能提供证据。正式复审、终审分别核对职责、独立性和实际覆盖版本，见[交付要求](../skills/orchestrate-model-workflow/SKILL.md#critique)。
 
-例如，多组安装 `glm` 时，即使同属 b 组，绑定到不同模型的取证和复审角色也不会同时匹配同一会话。只安装 b 组时，所有角色都不带标注，按职责选择。
+例如，多组安装 `glm` 时，若会话的完整模型标识只匹配 b 组，且该组的 Flash 和 Main 归属同一 `providerId`，则两种会话都能用 b 组的 Flash 取证、实施，用 b 组的 Main 评审。组名不能证明 provider 身份。不同逻辑键可能使同一完整标识出现在多个组，这时不能自动选组。只安装 b 组时没有标注，仍按职责选择。
 
 ## 迁移
 

@@ -36,7 +36,7 @@ name = "glm_5.4_requirements_review_high"
 description = "专职只读需求评审员，独立核对项目证据、可行性、范围和验收，判定当前阶段通过或不通过。"
 effort = "deep"
 readonly = true
-tools = ["Read"]
+tools = ["Read", "Glob", "Grep"]
 color = "purple"
 model = "local:glm_main"
 
