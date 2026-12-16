@@ -211,7 +211,7 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 三个内置预设使用[同一份评审标准](bodies/requirements_review_high.md)。[工作流](../skills/orchestrate-model-workflow/SKILL.md#阶段要求)负责交接可核对的证据、限定复评范围和检查开工条件。需求评审和实施后复审分别独立判断。同一阶段返工时，随任务传递原问题、变更和验证依据，避免从头调查。
 
-- ZCode 的专职需求评审员仅开放 [`Read`、`Glob` 和 `Grep`](https://zcode.z.ai/cn/docs/subagents)，可读文件、定位路径和检索内容。其他内置只读角色可通过默认工具运行只读检索命令。DS 兼任写入和复审的角色继承宿主工具，复审时由全新实例遵守只读职责。
+- ZCode 的专职需求评审员仅开放 [`Read`、`Glob`、`Grep`、`WebFetch` 和 `WebSearch`](https://zcode.z.ai/cn/docs/subagents)。其他内置只读角色可通过默认工具运行只读检索命令。DS 兼任写入和复审的角色继承宿主工具，复审时由全新实例遵守只读职责。
 - Codex 的只读角色声明 `read-only`，检索受父会话实际权限约束。两端的职责声明都不能单独证明工具隔离，见[翻译规则](#翻译规则)。
 
 外部预设应提供可匹配的专职只读需求评审员。多组安装时，当前模型若没有匹配的需求评审员，需补齐该模型的专职角色或选用可匹配的预设。缺少有效结论时不得实施。

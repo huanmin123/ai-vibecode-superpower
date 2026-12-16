@@ -90,6 +90,28 @@ function posixHome(codexHome) {
   return path.relative(repository, codexHome).split(path.sep).join('/');
 }
 
+async function assertInstalledGlobalInstructions(home) {
+  const source = await readFile(baseAgents, 'utf8');
+  const agents = await readFile(path.join(home, 'AGENTS.md'), 'utf8');
+  const host = await readFile(path.join(home, 'docs', 'README.md'), 'utf8');
+  const root = host.match(/`([^`\n]+)\/AGENTS\.md`/)?.[1];
+  // Windows 下的 POSIX 安装器使用 Shell 的绝对路径，保留仓库内的临时目录后缀。
+  if (process.platform === 'win32' && root?.startsWith('/')) {
+    assert.ok(root.endsWith('/' + posixHome(home)), `wrong global home: ${root}`);
+  } else {
+    assert.equal(root, home);
+  }
+  assert.equal(agents, source.replaceAll('<GLOBAL_HOME>', () => root));
+  assert.doesNotMatch(agents, /CODEX_HOME|ZCODE_HOME|GLOBAL_HOME|\{\{|<!-- @/);
+  assert.match(agents, /orchestrate-model-workflow/);
+  assert.match(host, /\(system\/README\.md\)/);
+  assert.doesNotMatch(host, /首次[^。\n]*终端/);
+  const system = await readFile(path.join(home, 'docs', 'system', 'README.md'), 'utf8');
+  assert.match(system, /通用命令约定/);
+  assert.match(system, /`rg`[^。]*`1`[^。]*无匹配[^。]*大于 `1`[^。]*错误/);
+  assert.match(system, /`rg --version`[^。]*成功退出/);
+}
+
 const testModelBindings = {
   glm_flash: 'test-glm/GLM-5.3-Flash',
   glm_main: 'test-glm/GLM-5.4',
@@ -107,6 +129,7 @@ const glmRoleNames = Object.keys(glmModels);
 
 async function assertInstalledRequirementsReviewer(home, preset, model, { suffix = '', annotated = false } = {}) {
   const skill = await readFile(path.join(home, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
+  assert.match(skill, /^description: .*主代理.*子代理按需/m, `workflow routing: ${preset}`);
   const stages = text => markdownSection(text, '阶段要求').replaceAll('\r\n', '\n').trimEnd();
   assert.equal(stages(skill), stages(await readFile(skillBase, 'utf8')), `stale workflow stages: ${preset}`);
   assert.doesNotMatch(skill, /_design_|visual-aesthetics|界面设计角色|界面复审/);
@@ -139,7 +162,7 @@ async function assertInstalledRequirementsReviewer(home, preset, model, { suffix
     assert.equal(role.match(/^name: (.+)$/m)?.[1], name);
     assert.equal(role.match(/^model: "(.+)"$/m)?.[1], model);
     assert.match(role, /^thoughtLevel: high$/m);
-    assert.deepEqual(role.match(/^tools: .*$/gm), ['tools: [Read, Glob, Grep]']);
+    assert.deepEqual(role.match(/^tools: .*$/gm), ['tools: [Read, Glob, Grep, WebFetch, WebSearch]']);
     for (const peer of preset === 'glm' ? glmRoleNames : dsRoleNames) {
       if (peer === requirementsReviewerNames[preset]) continue;
       const text = await readFile(path.join(home, 'agents', `${peer}${suffix}.md`), 'utf8');
@@ -255,6 +278,27 @@ test('global behavior rules do not hard-code obsolete host tool protocols', asyn
   assert.match(text, /project-doc-planner/);
 });
 
+test('global instructions route commands and reviews on demand without relaxing safeguards', async () => {
+  const text = await readFile(baseAgents, 'utf8');
+  assert.match(text, /常规本地命令[^。]*无需预读/);
+  assert.match(text, /结构化配置[^。]*解析器/);
+  assert.match(text, /写文件[^。]*编码[^。]*换行[^。]*文件权限/);
+  assert.match(text, /退出码[^。]*区分[^。]*无匹配[^。]*失败/);
+  assert.doesNotMatch(text, /首次[^。\n]*(?:执行系统命令|调用终端)/);
+  assert.match(text, /远程操作[^。]*<GLOBAL_HOME>\/docs\/system\/README\.md/);
+  assert.match(text, /终端[^。]*<GLOBAL_HOME>\/docs\/README\.md/);
+  assert.match(text, /测试命令[^。]*test-strategy/);
+  assert.match(text, /全量测试[^。]*用户单独明确安排[^。]*不主动建议或执行/);
+  assert.match(text, /复杂任务[^。]*诊断[^。]*定案[^。]*主代理先读 `orchestrate-model-workflow`[^。]*调度角色并验收/);
+  assert.match(text, /子代理[^。]*角色职责[^。]*任务交接[^。]*按需查阅[^。]*无需预读全文/);
+  assert.match(text, /仅读取多个文件不触发协作/);
+  assert.match(text, /实施后[^。]*独立复审/);
+  assert.match(text, /部署[^。]*推送[^。]*明确授权/);
+  assert.match(text, /已暂存、未暂存和未跟踪/);
+  assert.match(text, /\.git[^。]*专门授权/);
+  assert.match(text, /未经用户明确授权[^。]*分支[^。]*工作树[^。]*仓库副本/);
+});
+
 test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
@@ -304,6 +348,7 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
 test('workflow reuses verified evidence within each independent review and expands on uncertainty', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
+  assert.match(rules, /主代理随任务[^。]*角色[^。]*流程要求/);
   assert.match(rules, /文件路径[^。]*关键符号[^。]*验证结果[^。]*缺口[^。]*版本[^。]*未提交变更/);
   assert.match(rules, /沿用仍有效的证据[^。]*变化和缺口/);
   assert.match(rules, /路径不符[^。]*只读检索[^。]*报告已查范围/);
@@ -795,7 +840,7 @@ test('glm preset keeps six roles with model routing and cross references', async
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
     assert.doesNotMatch(block, /^thoughtLevel = /m, `native effort must be absent: ${id}`);
-    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read", "Glob", "Grep"\]$/m);
+    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read", "Glob", "Grep", "WebFetch", "WebSearch"\]$/m);
   }
   const lowBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'flash_low.md'), 'utf8');
   assert.match(lowBody, /建议升级到 `\{\{role:flash_high\}\}` 取证/);
@@ -823,7 +868,7 @@ test('ds preset keeps four roles on a single model with max carrying review duty
     assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
-    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read", "Glob", "Grep"\]$/m);
+    if (id === 'requirements_review_high') assert.match(block, /^tools = \["Read", "Glob", "Grep", "WebFetch", "WebSearch"\]$/m);
   }
   assert.match(field(blocks.find((c) => field(c, 'id') === 'flash_max'), 'skill_desc'), /复审时派发全新实例/);
   const lowBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_low.md'), 'utf8');
@@ -925,7 +970,6 @@ test('shared instruction and skill bases are host-agnostic', async () => {
   const baseText = await readFile(baseAgents, 'utf8');
   assert.doesNotMatch(baseText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
   assert.match(baseText, /<GLOBAL_HOME>/);
-  assert.match(baseText, /主代理按其规则调度角色/);
   assert.match(baseText, /保持正常语义/);
   const skillText = await readFile(skillBase, 'utf8');
   assert.doesNotMatch(skillText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
@@ -1065,13 +1109,7 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     await assertInstalledRequirementsReviewer(codexHome, 'gpt', 'gpt-6.3-astra');
     assert.match(await readFile(path.join(roleDir, 'gpt_6.3_astra_write_high.toml'), 'utf8'), /^name = "gpt_6\.3_astra_write_high"$/m);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
-    const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
-    assert.doesNotMatch(agents, /ZCODE_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
-    assert.match(agents, /codex-powershell-contract-/i);
+    await assertInstalledGlobalInstructions(codexHome);
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /keep_me = "untouched"/);
     assert.match(config, /"custom\.setting" = "root quoted"/);
@@ -1219,12 +1257,7 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 11);
     await assertInstalledRequirementsReviewer(codexHome, 'gpt', 'gpt-6.3-astra');
-    const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
-    assert.doesNotMatch(agents, /ZCODE_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
+    await assertInstalledGlobalInstructions(codexHome);
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /^model = "gpt-6\.2-sol"/m);
     assert.match(config, /\[features\]\ngoals = true/);
@@ -1394,13 +1427,7 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
       env: { ...process.env, USERPROFILE: profileHome, ZCODE_HOME: zcodeHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
-    assert.doesNotMatch(agents, /CODEX_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
-    assert.match(agents, /zcode-powershell-contract-/i);
+    await assertInstalledGlobalInstructions(zcodeHome);
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
     assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
@@ -1452,12 +1479,7 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
       env: { ...process.env, HOME: profileHome, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
-    assert.doesNotMatch(agents, /CODEX_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
+    await assertInstalledGlobalInstructions(zcodeHome);
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
     assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
@@ -1624,6 +1646,7 @@ test('POSIX zcode installer resolves ds local model bindings', async (t) => {
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /rendered 4 roles\./);
     assert.doesNotMatch(result.stdout, /provider variants/);
+    await assertInstalledGlobalInstructions(zcodeHome);
     await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
     for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
