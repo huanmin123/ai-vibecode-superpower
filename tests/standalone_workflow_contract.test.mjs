@@ -72,6 +72,13 @@ function markdownSection(text, heading) {
   return text.slice(start, end === -1 ? undefined : end);
 }
 
+// Keep each condition attached to its consequence, independent of list order or numbering.
+function assertRule(text, ...patterns) {
+  const sentences = text.split(/[。！？]/u);
+  assert.ok(sentences.some(sentence => patterns.every(pattern => pattern.test(sentence))),
+    'Missing rule: ' + patterns.join(', '));
+}
+
 function workflowStage(text, heading) {
   const stages = markdownSection(text, '阶段要求');
   const marker = `### ${heading}`;
@@ -146,7 +153,7 @@ async function assertInstalledRequirementsReviewer(home, preset, model, { suffix
   const skill = await readFile(path.join(home, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
   assert.match(skill, /^description: .*主代理.*子代理按需/m, `workflow routing: ${preset}`);
   const workflow = await readFile(skillBase, 'utf8');
-  for (const heading of ['适用范围', '阶段要求', '错误与恢复']) {
+  for (const heading of ['适用范围', '协作边界', '阶段要求', '错误与恢复']) {
     const section = text => markdownSection(text, heading).replaceAll('\r\n', '\n').trimEnd();
     assert.equal(section(skill), section(workflow), `stale workflow ${heading}: ${preset}`);
   }
@@ -318,27 +325,38 @@ test('global instructions route commands and reviews on demand without relaxing 
   assert.match(text, /终端[^。]*<GLOBAL_HOME>\/docs\/README\.md/);
   assert.match(text, /测试命令[^。]*test-strategy/);
   assert.match(text, /全量测试[^。]*用户单独明确安排[^。]*不主动建议或执行/);
-  assert.match(text, /复杂任务[^。]*诊断[^。]*定案[^。]*主代理先读 `orchestrate-model-workflow`[^。]*调度角色并验收/);
-  assert.match(text, /子代理[^。]*角色职责[^。]*任务交接[^。]*按需查阅[^。]*无需预读全文/);
-  assert.match(text, /仅读取多个文件不触发协作/);
-  assert.match(text, /按实际风险自主分级/);
-  assert.match(text, /免审仍须取证自检/);
-  assert.match(text, /轻量审核和正常审核均须实施后独立复审[^。]*正常审核还须专职需求评审员明确通过后才能自行或委派实施/);
-  assert.match(text, /风险超出当前等级时暂停受影响工作[^。]*升级补审/);
+  const reviews = markdownSection(text, '评审与验证');
+  assertRule(reviews, /复杂任务/, /诊断/, /定案/, /主代理先读 `orchestrate-model-workflow`/, /调度.*验收/);
+  assertRule(reviews, /子代理/, /职责/, /任务交接/, /按需查阅/, /无需预读全文/);
+  assert.match(reviews, /仅读取多个文件不触发协作/);
+  assertRule(reviews, /三档/, /须说明/, /可核依据/, /影响/, /理由/);
+  assertRule(reviews, /选级.*只问一次/, /核实.*用户选择/, /来源/, /范围/);
+  assert.match(reviews, /等级未定不得实施/);
+  assert.match(reviews, /免审仍须取证自检/);
+  assertRule(reviews, /轻量/, /正常审核/, /须实施后独立复审/);
+  assertRule(reviews, /正常审核/, /专职需求评审员.*明确通过.*自行或委派实施/);
+  assertRule(reviews, /强制底线.*不得降档/, /升级.*暂停受影响工作.*补审/);
   assert.match(text, /部署[^。]*推送[^。]*明确授权/);
   assert.match(text, /已暂存、未暂存和未跟踪/);
   assert.match(text, /\.git[^。]*专门授权/);
   assert.match(text, /未经用户明确授权[^。]*分支[^。]*工作树[^。]*仓库副本/);
 });
 
+test('review choices and operation approvals require evidence in the request itself', async () => {
+  const rules = markdownSection(await readFile(baseAgents, 'utf8'), '授权与保护');
+  assertRule(rules, /选级/, /授权请求/, /须写明/, /具体事项/, /可核事实及出处/, /影响范围/, /提问原因/);
+  assert.match(rules, /申请授权[^。]*现有授权缺口/);
+  assert.match(rules, /缺证先补/);
+  assert.match(rules, /已有授权覆盖时无需重复询问/);
+});
+
 test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
   const scope = markdownSection(text, '适用范围');
-  assert.match(scope, /配套测试和文档随改动一起判断[^。]*不按文件数分级[^。]*不拆分规避/);
+  assertRule(scope, /整体影响/, /配套测试和文档/, /不按文件数分级/, /不拆分规避/);
   assert.match(workflowStage(text, 'Explore'), /根因不明、涉及共享状态或回归风险高[^。]*沿影响链核查/);
   assert.match(scope, /只读查询[^。]*主代理直接完成/);
-  assert.match(scope, /仅读取多个文件不触发协作流程/);
   const stageSection = markdownSection(text, '阶段要求');
   const stages = Array.from(stageSection.matchAll(/^### (.+?)\s*$/gm), (match) => match[1]);
   assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Critique', 'Promote']);
@@ -351,18 +369,19 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   }
   assert.match(text, /默认优先选择成本最低且能胜任的取证角色/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
-  assert.match(text, /默认并行优先/);
-  assert.match(text, /不应只交给单个子代理串行执行/);
-  assert.match(text, /无法安全拆分、拆分成本高于收益或当前工具受限时，才使用单代理/);
+  assertRule(scope, /需要分工/, /边界清晰/, /互不依赖/, /产出明确/, /优先并行/);
+  assertRule(scope, /仅在.*使用单代理/, /无法安全拆分/, /拆分成本高于收益/, /工具受限/);
+  assert.match(scope, /分工不改变审核要求/);
   assert.match(text, /fallback 只对本次派发生效/);
   assert.match(text, /能胜任同一职责的角色替代/);
   assert.match(text, /子代理只修改分配范围/);
-  assert.match(text, /共享部分按必要顺序处理/);
+  assertRule(markdownSection(text, '协作边界'), /共享文件/, /数据/, /外部状态/, /按必要顺序处理/);
+  assertRule(workflowStage(text, 'Plan'), /写入范围/, /互不重叠/, /共享部分.*顺序/);
   assert.match(text, /未决选择、权限、依赖或环境问题由主代理解决/);
   assert.match(text, /拒绝不等于角色或模型不可用，不触发 fallback/);
   assert.match(text, /不得把写入任务派给只读角色/);
   assert.match(text, /拒绝场景下，主代理仅在授权、权限、范围和责任边界均已满足时直接继续/);
-  assert.match(text, /角色或模型不可用时，按档位就近回退/);
+  assertRule(text, /允许改派/, /按档位就近回退/);
   assert.match(text, /派发一个继承当前会话模型的子代理/);
   assert.match(text, /继承当前会话模型的子代理[^。]*承担原角色职责/);
   assert.match(text, /恢复后回到原角色/);
@@ -375,7 +394,7 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.doesNotMatch(text, /\bgpt_\d+(?:\.\d+)?_[a-z]+/);
   assert.doesNotMatch(text, /gpt_5\.6|terra/);
   const interfaceText = await readFile(skillInterface, 'utf8');
-  assert.match(interfaceText, /default_prompt: .*按风险自主分级[^。]*升级补审/);
+  assert.match(interfaceText, /default_prompt: .*说明审核依据[^。]*按需请用户选一次[^。]*触及底线自动升级/);
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
@@ -386,7 +405,7 @@ test('review scope follows independent work and coverage is checked before accep
   assert.match(rules, /主代理[^。]*独立核查[^。]*协调成本[^。]*宿主能力[^。]*自行决定子代理数量[^。]*不预设人数或上限/);
   assert.doesNotMatch(rules, /^\*\*审核分工.*\d+\s*(?:个|名|人|位)/m);
   assert.match(rules, /共用证据多的检查放在一起/);
-  assert.match(rules, /独立判断[^。]*主代理直接并行派发[^。]*同一角色的不同实例[^。]*审核者不得再派发/);
+  assertRule(rules, /主代理直接派发只读实例/, /并行.*同一角色的不同实例/, /审核者不得再派发/);
   assert.match(rules, /并发受限[^。]*合并[^。]*分批[^。]*不降低资格和覆盖/);
   assert.match(rules, /同一阶段和版本[^。]*共享证据[^。]*各自范围及清单/);
   assert.match(rules, /已安装角色的评审标准[^。]*十二个维度[^。]*分组/);
@@ -410,10 +429,10 @@ test('workflow reuses verified evidence within each independent review and expan
   assert.match(rules, /子代理报告[^。]*检索失败和已查范围[^。]*主代理转交/);
   assert.match(rules, /失败不等于无匹配[^。]*缩小范围或换证据[^。]*不原样重试/);
   assert.match(rules, /标明共用依据/);
-  assert.match(rules, /共用依据缺失或路径失效[^。]*先报主代理[^。]*继续无关检查/);
+  assert.match(rules, /共用依据缺失或路径失效[^。]*先逐级上报[^。]*继续无关检查/);
   assert.match(rules, /合并同一缺口[^。]*复用正在进行的调查[^。]*只派一人补查[^。]*共享结果/);
   assert.match(rules, /非共用路径不符[^。]*只读检索[^。]*报告已查范围/);
-  assert.match(workflowStage(workflow, 'Explore'), /尚缺的证据[^。]*互补[^。]*只读角色并行取证/);
+  assertRule(workflowStage(workflow, 'Explore'), /分工时/, /证据缺口/, /只读角色/, /互补任务/);
   assert.match(rules, /同一阶段、同一类审核[^。]*原结论[^。]*未决问题[^。]*前后差异[^。]*修订证据[^。]*交互影响重新分工/);
   assert.match(rules, /原结论及依据[^。]*通过项和证据位置/);
   assert.match(rules, /交接遗漏先补原回复/);
@@ -446,15 +465,24 @@ test('a wait timeout does not transfer ownership and late counterevidence still 
   assert.match(recovery, /只采信现任负责人的结论[^。]*迟到回复[^。]*反证[^。]*按新证据处理/);
 });
 
-test('workflow selects review by impact and keeps independent post-review for light changes', async () => {
+test('workflow justifies all three recommendations and keeps independent post-review for light changes', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const scope = markdownSection(workflow, '适用范围');
-  assert.match(scope, /主代理取证后按整体影响自主分级[^。]*无需另写分级报告/);
-  assert.match(scope, /各级均须核对授权、验证结果并验收/);
-  assert.match(scope, /免审.*仅限不改变语义、行为、契约或验收.*核对差异.*无需独立前后审/);
-  assert.match(scope, /轻量审核.*目标明确、影响局部、风险低、实现路径清楚、可恢复且能可靠验证.*免需求评审.*实施后必须独立复审/);
-  assert.match(scope, /正常审核.*命中下列底线或不符合前两档.*开工前须专职需求评审明确通过.*实施后必须独立复审/);
-  assert.doesNotMatch(scope, /所有实施任务[^。]*独立需求评审/);
+  assertRule(scope, /主代理先取证/, /整体影响.*推荐等级/);
+  assertRule(scope, /三档/, /提问或开工说明/, /可核事实及出处/, /影响范围/, /理由/, /不另写报告/);
+  assertRule(scope, /缺证先补/, /用户指定等级.*不例外/);
+  assertRule(scope, /各档均须/, /核对授权/, /验证/, /验收/);
+  const tier = name => scope.split(/\r?\n/).find(line => line.includes('**' + name + '**'));
+  const exempt = tier('免审');
+  assertRule(exempt, /无审核要求/, /仅整理/, /错字/, /注释/, /文字/, /格式/, /不改变语义、行为、契约或验收/, /自动免审/);
+  assertRule(exempt, /直接执行/, /主代理.*核对差异.*自检/, /免独立前后审/);
+  const light = tier('轻量审核');
+  assertRule(light, /目标明确/, /影响局部/, /风险低/, /路径清楚/, /可恢复/, /可靠验证/, /推荐/);
+  assertRule(light, /免前审/, /实施后.*须独立复审/);
+  const normal = tier('正常审核');
+  assert.match(normal, /其余实施.*推荐/);
+  assertRule(normal, /开工前.*专职需求评审.*明确通过/, /实施后.*须独立复审/);
+  assert.doesNotMatch(scope, /所有实施任务[^。]*独立需求评审|按整体影响自主分级/);
   assert.match(workflowStage(workflow, 'Critique'), /轻量审核和正常审核均派发未参与本次写入的独立复审者/);
   const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
   assert.match(rules, /清单可只列项名和关键风险[^。]*不重复角色说明/);
@@ -462,16 +490,46 @@ test('workflow selects review by impact and keeps independent post-review for li
   assert.match(rules, /轻量审核只派独立后审[^。]*实际差异和验证记录/);
   assert.match(rules, /仅因具体风险或缺证扩查[^。]*适用项查全、证据充分即结束/);
   assert.match(workflowStage(workflow, 'Plan'), /优先复用现有路径/);
-  assert.match(workflowStage(workflow, 'Explore'), /可独立并行[^。]*多个只读角色/);
   assert.match(workflowStage(workflow, 'Work'), /简单任务[^。]*主代理/);
+});
+
+test('review choice precedes implementation and is reused only within the same task scope', async () => {
+  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
+  assertRule(scope, /命中底线/, /说明.*事实/, /不问等级/, /不得降档/);
+  assert.match(scope, /按对象.*定级/);
+  assert.match(scope, /明确等级.*优先于审查重点/);
+  assertRule(scope, /等级未定/, /主代理.*先查原问答/, /仅未问/, /前审或实施前.*问一次/);
+  assertRule(scope, /可选档/, /审核环节/, /推荐.*置首/, /说明理由/);
+  assertRule(scope, /无限制/, /三档任选/, /主动免审/);
+  assertRule(scope, /有效选择.*仅限原任务、原范围/, /分阶段/, /修改/, /返工/, /恢复.*沿用/, /不因复杂度变化.*重问或改档/);
+});
+
+test('handoffs distinguish pending questions from verified decisions and retain the original options', async () => {
+  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
+  assertRule(scope, /保留对象和范围/, /推荐.*依据/, /未问/, /待答/, /已选/, /原问题/, /用户原话或答复出处/, /生效等级/);
+  assertRule(scope, /推荐/, /序号/, /以原问题为准/);
+  assertRule(scope, /接手或恢复.*先核原证/, /不凭摘要放行/);
+  assert.match(scope, /待答不重发/);
+  assert.match(scope, /找不回原证[^。]*只澄清缺口/);
+});
+
+test('timeouts, selected defaults and tool approvals cannot choose a review level', async () => {
+  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
+  assertRule(scope, /只采信用户明确指令/, /可核实.*用户提交.*原始答复/);
+  assertRule(scope, /原生选项.*适用/, /区分人工与自动答复.*优先/, /否则.*对话中问/);
+  assertRule(scope, /沉默/, /超时/, /自动继续/, /预选/, /操作审批/, /来源不明/, /均保持待答/, /只读取证或澄清/);
+  assert.match(scope, /选级不授予操作权限/);
 });
 
 test('requested post-review stays scoped to the target and preserves stricter risk gates', async () => {
   const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
   assert.match(scope, /仅评审时[^。]*不实施/);
-  assert.match(scope, /用户对实施的审核要求只适用于指定对象/);
-  assert.match(scope, /明确要求前审或完整审核时走正常审核，要求后审或未指定审核环节时至少走轻量审核/);
-  assert.match(scope, /已有有效结论覆盖的环节不重复派发/);
+  assertRule(scope, /未指定等级/, /前审或完整审核[^，]*正常/, /仅后审[^，]*轻量/, /泛称审核至少轻量/);
+  assertRule(scope, /排除环节.*只缩小选项/, /不等于免审/);
+  assert.match(scope, /沟通偏好[^。]*不算选级/);
+  assert.match(scope, /冲突[^。]*只澄清分歧/);
+  assert.doesNotMatch(scope, /用户已指定等级或环节[^。]*不再询问/);
+  assert.match(scope, /已有有效结论[^。]*不重复派发/);
   assert.doesNotMatch(scope, /用户明确要求审核时同样适用/);
 });
 
@@ -484,32 +542,41 @@ test('mandatory review overrides size and risk escalation covers work already do
     '重大歧义', '修复根因未明', '影响范围不清', '缺乏可靠验证', '错误后果严重', '实验',
   ]) assert.ok(floor?.includes(trigger), trigger);
   assert.match(floor, /均须正常审核.*项目和专项的更严要求仍有效/);
-  assert.match(scope, /任一阶段发现风险超出当前等级[^。]*立即暂停受影响的工作和交付[^。]*无关工作可继续/);
-  assert.match(scope, /回到 Plan 升级[^。]*确认相关写入（含转派）全部停止后[^。]*核对最新状态[^。]*已有差异纳入补审/);
+  assertRule(scope, /强制要求未满足/, /自动免审失效/, /立即暂停受影响的工作和交付/, /无关工作可继续/);
+  assertRule(scope, /回到 Plan/, /确认相关写入.*转派.*全部停止后.*核对最新差异/);
+  assertRule(scope, /命中底线/, /说明新证据/, /自动升级/, /不再选级/);
+  assertRule(scope, /自动免审失效/, /无强制要求/, /首次定级/);
+  assertRule(scope, /按生效等级/, /补审已有差异/);
   assert.match(scope, /未确认停写不得送审或放行/);
-  assert.match(scope, /升为正常审核须先获专职需求评审通过才能继续[^。]*仍须独立复审/);
-  assert.match(scope, /不得因审核受阻、超时或角色不可用而降级/);
+  assertRule(scope, /升为正常审核/, /专职需求评审通过.*才可复工/, /交付前仍须独立复审/);
+  assertRule(scope, /不得因.*降级/, /审核受阻/, /超时/, /角色不可用/);
 });
 
 test('requirements review gates normal implementation and handoff plans even in mixed requests', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const scope = markdownSection(workflow, '适用范围');
   const plan = workflowStage(workflow, 'Plan');
-  assert.match(scope, /交给开发者独立执行的需求、设计或计划[^。]*即使简短或与实施同轮交付[^。]*也须专职需求评审/);
-  assert.match(scope, /仅供当前任务内部使用的计划随任务分级/);
-  assert.match(scope, /未通过只交付草案和缺口，通过也不自动授权实施/);
+  assertRule(scope, /开发者独立执行/, /需求、设计或计划/, /简短/, /与实施同轮交付/, /须专职需求评审/);
+  assert.match(scope, /内部计划随任务分级/);
+  assertRule(scope, /未通过只交.*草案和缺口/, /通过.*不自动授权实施/);
   assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
   assert.match(plan, /只有全部必要范围通过才形成当前阶段的通过记录[^。]*原始回复/);
   assert.match(plan, /缺证、不通过或有条件通过[^。]*重新独立评审/);
   assert.match(plan, /不得用计划中自填的结论代签/);
   assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
-  assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段回到 Plan 按整体风险重新分级/);
+  assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段回到 Plan 复核风险和原选择的适用范围/);
 });
 
 function assertWriteGate(text, label) {
   const [body] = text.split('承担复审或终审时：');
-  assert.match(body, /实施(?:或转派)?前独立核对主代理给出的审核等级及依据[^。]*按需查工作流“适用范围”和 Work[^。]*正常审核还须核对有效的需求评审通过记录/, label);
-  assert.match(body, /信息缺失、不符或风险超出当前等级时停止并交回，不得自行降级/, label);
+  assert.match(body, /实施(?:或转派)?前独立核对生效等级、事实依据、适用的用户选择及其来源和强制底线[^。]*按需查工作流“适用范围”和 Work[^。]*正常审核还须核对有效的需求评审通过记录/, label);
+  const leaf = label.includes('write_medium');
+  const destination = leaf ? /停止并交回直接委派者/ : /停止并交回主代理/;
+  const stop = body.split('。').find(sentence => sentence.includes('自动免审失效'));
+  assert.match(stop, /缺证、分级不符或自动免审失效/, label);
+  assert.match(stop, destination, label);
+  assert.match(stop, /不自行降级或询问用户/, label);
+  if (leaf) assert.doesNotMatch(body, /交回主代理/, label);
   assert.doesNotMatch(body, /核对需求评审通过记录，缺失、失效或范围不符就停止并交回/, label);
 }
 
@@ -517,7 +584,7 @@ test('requirements review survives delegation, recovery, stale approvals and mis
   const workflow = await readFile(skillBase, 'utf8');
   const work = workflowStage(workflow, 'Work');
   const recovery = markdownSection(workflow, '错误与恢复');
-  assert.match(work, /自行实施、派发、转派、接手或返工前核对本阶段等级/);
+  assert.match(work, /自行实施、派发、转派、接手或返工前核对生效等级及依据（风险事实、适用的用户选择及来源或强制要求）/);
   assert.match(work, /正常审核须先核对有效的需求评审通过记录，未通过不得实施/);
   assert.match(work, /委派时传递等级及依据，正常审核附各范围的评审原结论与依据/);
   assert.match(work, /写入前复核等级、阶段、版本和范围，缺失或不符则停止并交回/);
@@ -583,12 +650,24 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(deepDive, /单点 bug.*分级处理/);
 });
 
+test('delegated questions and evidence gaps follow the direct parent chain', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  const rules = markdownSection(workflow, '协作边界');
+  assert.match(rules, /只向直接委派者[^。]*汇报[^。]*提问[^。]*逐级转达/);
+  assert.match(rules, /仅主代理[^。]*询问用户/);
+  assert.match(rules, /无法确认父任务[^。]*只在自身最终消息返回/);
+  assert.match(rules, /跨会话通信[^。]*主代理明确授权/);
+  assert.match(rules, /主代理只采纳当前直接子代理的结果/);
+  assert.doesNotMatch(workflow, /子代理[^。]*只向主代理(?:提出|提问|汇报)/);
+});
+
 test('write tiers delegate simple writes to the write_medium leaf executor', async () => {
   for (const id of ['write_xhigh', 'write_max']) {
     const body = await readFile(path.join(presetGptRoles, `${id}.md`), 'utf8');
     const delegation = body.match(/可直接委派的执行子节点仅限 ([^；。]+)/u);
     assert.ok(delegation, `${id} must list its permitted execution children`);
     assert.equal(delegation[1], '`{{role:write_medium}}`');
+    if (id === 'write_max') assertRule(body, /不可用时.*本角色直接负责/, /保留原始.*错误/);
   }
   const writeMedium = await readFile(path.join(presetGptRoles, 'write_medium.md'), 'utf8');
   const accepted = writeMedium.match(/只接受([^。]+)的直接委派/u);
@@ -769,7 +848,7 @@ test('workflow rejects pre-review sign-off, stale coverage and repeated disputes
   assert.match(critique, /不能代替正式复审或终审[^。]*增量复评同样适用/);
   assert.match(critique, /原始回复[^。]*版本[^。]*覆盖范围/);
   assert.match(promote, /最终版本[^。]*未提交变更[^。]*验证证据/);
-  assert.match(promote, /免审由主代理核实仍符合条件[^。]*轻量审核和正常审核须有覆盖最终版本的独立复审通过结论/);
+  assert.match(promote, /免审由主代理核实自动免审依据或用户选择仍有效且未触底线[^。]*轻量审核和正常审核须有覆盖最终版本的独立复审通过结论/);
   assert.match(promote, /非阻断建议默认只报告[^。]*不自动修改或送审/);
   assert.match(promote, /主代理核对差异[^。]*仅调整文字或格式[^。]*不影响语义、行为、契约和验收且无额外审核要求[^。]*可沿用原结论[^。]*无需重测或再审/);
   assert.match(promote, /相关变化或影响不明[^。]*补验[^。]*新的独立复审者增量复评[^。]*回到 Plan/);
@@ -808,6 +887,8 @@ test('workflow routes review, investigation and final acceptance by responsibili
 test('workflow preserves safe work and discloses missing review when no subagent can be created', async () => {
   const text = await readFile(skillBase, 'utf8');
   const recovery = markdownSection(text, '错误与恢复');
+  assertRule(recovery, /角色或模型不可用/, /回退不得突破.*转派限制/);
+  assertRule(recovery, /子代理.*无权改派/, /按角色约定接手/, /无此约定.*交回直接委派者/);
   const critique = workflowStage(text, 'Critique');
   assert.match(recovery, /没有合适替代且宿主能创建子代理时[^。]*派发[^。]*继承当前会话模型的子代理[^。]*承担原角色职责/);
   assert.match(recovery, /宿主无法创建子代理时[^。]*原授权、权限和准入条件内安全接手/);
@@ -850,7 +931,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
   assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
   const dispatch = critique.split(/\r?\n\r?\n/).find(p => p.includes('未参与本次写入的独立复审者'));
   assert.ok(dispatch, 'missing independent review dispatch');
-  for (const required of ['等级及简要依据', '原始目标', '验收条件', '环境与场景', 'Plan 的变更边界', '清单',
+  for (const required of ['生效等级及可核依据（含适用的选择来源）', '原始目标', '验收条件', '环境与场景', 'Plan 的变更边界', '清单',
     '当前 diff 或产物', '测试与验证记录', '可访问位置']) {
     assert.ok(dispatch.includes(required), `missing review input: ${required}`);
   }
@@ -926,10 +1007,12 @@ function assertSharedEvidenceHandoff(body, label) {
 
 function assertReviewScope(text, id, label) {
   const body = id === 'flash_max' ? text.split('承担复审或终审时：')[1] : text;
-  assert.match(body, /实施后复审须独立核对等级及依据[^。]*按需查工作流“适用范围”/, label);
+  assert.match(body, /实施后复审须独立核对生效等级、事实依据、适用的用户选择及其来源和强制底线[^。]*按需查工作流“适用范围”/, label);
   assert.match(body, /缺复审清单或必要的分级信息时[^。]*先请主代理补齐/, label);
   assert.match(body, /轻量审核与正常审核的独立复审标准相同/, label);
-  assert.match(body, /命中正常审核底线或不再符合轻量条件时[^。]*不得放行[^。]*主代理回到 Plan 升级补审/, label);
+  assert.match(body, /推荐差异不推翻用户选择/, label);
+  assert.doesNotMatch(body, /不再符合轻量条件时/, label);
+  assert.match(body, /轻量任务触及强制底线时不得放行[^。]*主代理回到 Plan 升级补审/, label);
   assert.match(body, /首轮[^。]*独立核验差异、产物与验证记录/, label);
   assert.match(body, /单人查全[^。]*分工时查全本范围适用项/, label);
   assert.match(body, /版本、范围和未核项[^。]*仅对本范围逐项给出结论、依据/, label);
@@ -2895,6 +2978,11 @@ test('deep dive review defaults to report-only and has executable convergence ru
   for (const target of ['源码', '配置', '项目测试', '文档']) assert.ok(reportOnly.includes(target));
   assert.match(reportOnly, /复现也不得写入这些对象/);
   const discipline = markdownSection(text, '纪律');
+  assert.match(markdownSection(text, '流程'), /攻击轮.*只喂.*台账脉络.*聚焦范围.*攻击点清单/);
+  assert.doesNotMatch(discipline, /子代理上下文只含/);
+  assert.match(discipline, /禁止投喂全仓/);
+  assertRule(discipline, /修复/, /独立需求评审/, /实施后复审/, /派发/, /交接/, /回退/,
+    /orchestrate-model-workflow/, /不适用.*兼任.*单实例/);
   assert.match(discipline, /未参与同项假设生成或写入的全新实例执行，可串行使用同一角色/);
   assert.match(discipline, /未指定位置时，问题记录与台账同目录/);
   assert.match(discipline, /正文交付时明确对应章节/);
