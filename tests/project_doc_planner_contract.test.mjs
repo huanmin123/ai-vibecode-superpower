@@ -61,8 +61,11 @@ test('lightweight delivery and conditional baseline remain distinct', async () =
   const standards = await read('references/development-standards.md');
 
   assertGuidance(skill, /低风险任务/, /diff/, /验证结果/);
+  assert.match(skill, /交给开发者独立执行的需求、设计或计划[^。]*与实施一并交付也须独立需求评审/);
+  assert.match(skill, /评审通过不自动授权实施/);
   assertGuidance(architecture, /稳定行为变化/, /先更新.*契约/, /再实施/);
-  assert.match(standards, /低风险.*直接实施并验证.*交付中说明结果/);
+  assert.match(architecture, /内部计划随任务分级.*交给开发者独立执行的计划无论长短.*独立需求评审/);
+  assert.match(standards, /低风险.*符合轻量审核条件.*直接实施并验证.*经独立复审后.*交付中说明结果/);
 
   const [normalPlan, baseline] = plan.split(/^#{2,6}[ \t]+.*追溯基线.*$/m);
   assert.ok(baseline, 'the optional baseline section must exist');

@@ -27,7 +27,7 @@ description: 对已交付或即将交付的需求、模块或变更集做多轮�
 | --- | --- |
 | 复杂开发的过程闭环（边做边审） | orchestrate-model-workflow |
 | 交付后/上线前对锚定对象做穷尽深挖 | 本 skill |
-| 单点 bug、边界清晰的明确改动 | 按 orchestrate-model-workflow 的独立需求评审要求处理，不进深挖环 |
+| 单点 bug、边界清晰的明确改动 | 按 `orchestrate-model-workflow` 分级处理，不进深挖环 |
 
 ## 准入前提（缺一不开工）
 
