@@ -33,7 +33,7 @@ color = "green"
 [[zcode.role]]
 id = "requirements_review_high"
 name = "glm_5.4_requirements_review_high"
-description = "专职只读需求评审员，独立核对项目证据、可行性、范围和验收，判定当前阶段通过或不通过。"
+description = "专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
 effort = "deep"
 readonly = true
 tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]

@@ -26,6 +26,11 @@ const requirementsReviewerNames = {
   glm: 'glm_5.4_requirements_review_high',
   ds: 'ds_4.1_flash_requirements_review_high',
 };
+const reviewRoles = {
+  gpt: { review_high: 'gpt_6.3_astra_review_high', review_xhigh: 'gpt_6.3_astra_review_xhigh', final_max: 'gpt_6.3_astra_final_max' },
+  glm: { review_high: 'glm_5.4_high', review_max: 'glm_5.4_max' },
+  ds: { flash_max: 'ds_4.1_flash_max' },
+};
 const dsRoleNames = [
   'ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max', requirementsReviewerNames.ds,
 ];
@@ -130,8 +135,11 @@ const glmRoleNames = Object.keys(glmModels);
 async function assertInstalledRequirementsReviewer(home, preset, model, { suffix = '', annotated = false } = {}) {
   const skill = await readFile(path.join(home, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
   assert.match(skill, /^description: .*主代理.*子代理按需/m, `workflow routing: ${preset}`);
-  const stages = text => markdownSection(text, '阶段要求').replaceAll('\r\n', '\n').trimEnd();
-  assert.equal(stages(skill), stages(await readFile(skillBase, 'utf8')), `stale workflow stages: ${preset}`);
+  const workflow = await readFile(skillBase, 'utf8');
+  for (const heading of ['阶段要求', '错误与恢复']) {
+    const section = text => markdownSection(text, heading).replaceAll('\r\n', '\n').trimEnd();
+    assert.equal(section(skill), section(workflow), `stale workflow ${heading}: ${preset}`);
+  }
   assert.doesNotMatch(skill, /_design_|visual-aesthetics|界面设计角色|界面复审/);
   const name = requirementsReviewerNames[preset] + suffix;
   const codex = preset === 'gpt';
@@ -143,6 +151,7 @@ async function assertInstalledRequirementsReviewer(home, preset, model, { suffix
   const description = role.match(/^description(?: = |: )"(.+)"$/m)?.[1];
   for (const text of [description, routes[0]]) {
     assert.match(text, /需求评审/, `missing duty for ${name}`);
+    assert.match(text, /分配范围/, `missing review scope for ${name}`);
     if (annotated) assert.ok(text.endsWith(`（model: ${model}）`), `wrong model annotation for ${name}`);
     else assert.doesNotMatch(text, /（(?:group|model):/, `unexpected annotation for ${name}`);
   }
@@ -172,6 +181,11 @@ async function assertInstalledRequirementsReviewer(home, preset, model, { suffix
     body = role.match(/^---\n[\s\S]*?\n---\n\n([\s\S]*)$/)?.[1];
   }
   assert.equal(body?.trimEnd(), source.replaceAll('\r\n', '\n').trimEnd(), `stale role body: ${name}`);
+  for (const [id, base] of Object.entries(reviewRoles[preset])) {
+    const peer = `${base}${suffix}.${codex ? 'toml' : 'md'}`;
+    const rendered = await readFile(path.join(home, 'agents', path.dirname(file), peer), 'utf8');
+    assertReviewScope(rendered, id, peer);
+  }
 }
 
 async function seedModelBindings(home, overrides = {}) {
@@ -345,27 +359,66 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
+test('review scope follows independent work and coverage is checked before accepting any stage', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
+  assert.match(rules, /需求评审和实施后复审分别安排[^。]*深度复审/);
+  assert.match(rules, /主代理[^。]*独立核查[^。]*协调成本[^。]*宿主能力[^。]*自行决定子代理数量[^。]*不预设人数或上限/);
+  assert.doesNotMatch(rules, /^\*\*审核分工.*\d+\s*(?:个|名|人|位)/m);
+  assert.match(rules, /共用证据多的检查放在一起/);
+  assert.match(rules, /独立判断[^。]*主代理直接并行派发[^。]*同一角色的不同实例[^。]*审核者不得再派发/);
+  assert.match(rules, /并发受限[^。]*合并[^。]*分批[^。]*不降低资格和覆盖/);
+  assert.match(rules, /同一阶段和版本[^。]*共享证据[^。]*各自范围及清单/);
+  assert.match(rules, /已安装角色的评审标准[^。]*十二个维度[^。]*分组/);
+  assert.match(rules, /跨模块接口与端到端行为[^。]*指定一人/);
+  assert.match(rules, /首轮合计覆盖完整清单[^。]*每个核查项只有一名负责人/);
+  assert.match(rules, /分配范围内判断适用性[^。]*独立核验[^。]*不适用的理由/);
+  assert.match(rules, /不通过[^。]*通过项及依据[^。]*阻断项[^。]*未核项/);
+  assert.match(rules, /覆盖完整、各范围均明确通过且无阻断或未决冲突，整体才通过/);
+  assert.match(rules, /局部通过不能代表整体[^。]*不投票[^。]*不追加全量汇总审核/);
+  assert.match(rules, /漏项、错版或无有效回复时不得放行[^。]*保留有效结果[^。]*只补缺失和受影响范围/);
+  assert.match(workflowStage(workflow, 'Critique'), /分配给该实例的审查清单/);
+});
+
 test('workflow reuses verified evidence within each independent review and expands on uncertainty', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
   assert.match(rules, /主代理随任务[^。]*角色[^。]*流程要求/);
   assert.match(rules, /文件路径[^。]*关键符号[^。]*验证结果[^。]*缺口[^。]*版本[^。]*未提交变更/);
   assert.match(rules, /沿用仍有效的证据[^。]*变化和缺口/);
-  assert.match(rules, /路径不符[^。]*只读检索[^。]*报告已查范围/);
+  assert.match(rules, /标明共用依据/);
+  assert.match(rules, /共用依据缺失或路径失效[^。]*先报主代理[^。]*继续无关检查/);
+  assert.match(rules, /合并同一缺口[^。]*复用正在进行的调查[^。]*只派一人补查[^。]*共享结果/);
+  assert.match(rules, /非共用路径不符[^。]*只读检索[^。]*报告已查范围/);
   assert.match(workflowStage(workflow, 'Explore'), /尚缺的证据[^。]*互补[^。]*只读角色并行取证/);
-  assert.match(rules, /需求评审和实施后复审[^。]*首轮独立核查全部适用项/);
-  assert.match(rules, /同一阶段、同一类审核[^。]*原结论[^。]*未决问题[^。]*前后差异[^。]*修订证据/);
+  assert.match(rules, /同一阶段、同一类审核[^。]*原结论[^。]*未决问题[^。]*前后差异[^。]*修订证据[^。]*交互影响重新分工/);
   assert.match(rules, /新实例[^。]*复评要求[^。]*不能假定/);
   assert.match(rules, /核对基线[^。]*独立核实未决问题[^。]*调用方和既有行为/);
-  assert.match(rules, /已覆盖[^。]*未受影响[^。]*引用原证据[^。]*不重复/);
+  assert.match(rules, /已覆盖[^。]*本轮独立确认未受影响[^。]*引用原证据和原结论[^。]*不重复/);
   assert.match(rules, /本轮核查与沿用项[^。]*当前版本重新给出结论/);
   assert.match(rules, /基线不明[^。]*证据缺失或冲突[^。]*新风险[^。]*扩查[^。]*无法划定范围[^。]*完整核查/);
   assert.match(rules, /不得凭旧结论放行/);
-  assert.match(rules, /全局终审和专项审查[^。]*各自要求/);
+  assert.match(rules, /全局终审由一个合格终审实例独立完整核验[^。]*专项审查仍按其要求/);
   assert.match(workflowStage(workflow, 'Plan'), /增量复评[^。]*重新独立评审/);
   const critique = workflowStage(workflow, 'Critique');
   assert.match(critique, /新的独立复审者[^。]*增量复评/);
   assert.match(critique, /未受影响的清单项[^。]*引用原依据/);
+});
+
+test('reviewers recheck affected findings on new evidence even within the same version', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
+  assert.match(rules, /新证据[^。]*版本未变[^。]*依赖[^。]*受影响项[^。]*暂停采信[^。]*已返回或在审/);
+  assert.match(rules, /只对这些项[^。]*新证据[^。]*审核者独立核实[^。]*更新结论后再采信/);
+  assert.match(rules, /影响不明[^。]*增量复评扩查/);
+});
+
+test('a wait timeout does not transfer ownership and late counterevidence still matters', async () => {
+  const recovery = markdownSection(await readFile(skillBase, 'utf8'), '错误与恢复');
+  assert.match(recovery, /等待超时[^。]*核对[^。]*状态[^。]*输出/);
+  assert.match(recovery, /未确认原任务停止[^。]*不得重派或接管/);
+  assert.match(recovery, /确认停止后保留有效结果[^。]*只对缺口撤销原委派再派发/);
+  assert.match(recovery, /只采信现任负责人的结论[^。]*迟到回复[^。]*反证[^。]*按新证据处理/);
 });
 
 test('workflow keeps both independent reviews for small tasks without forcing parallel investigation', async () => {
@@ -387,7 +440,7 @@ test('requirements review gates implementation and executable plans even for a s
   assert.match(scope, /单文件小改[^。]*不能拆分规避/);
   assert.match(scope, /未通过只交付草案和缺口，通过也不自动开始实施/);
   assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
-  assert.match(plan, /只有明确“通过”且无阻断项才可放行/);
+  assert.match(plan, /只有全部必要范围通过才形成当前阶段的通过记录[^。]*原始回复/);
   assert.match(plan, /缺证、不通过或有条件通过[^。]*重新独立评审/);
   assert.match(plan, /不得用计划中自填的结论代签/);
   assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
@@ -399,6 +452,7 @@ test('requirements review survives delegation, recovery, stale approvals and mis
   const work = workflowStage(workflow, 'Work');
   const recovery = markdownSection(workflow, '错误与恢复');
   assert.match(work, /自行实施、派发、转派、接手或返工前[^。]*本阶段有效的需求评审通过记录/);
+  assert.match(work, /派发时附各范围的评审原结论[^。]*依据/);
   assert.match(work, /写入前复核阶段、版本和范围，不符则停止/);
   assert.match(work, /关键假设[^。]*验收口径[^。]*结论失效[^。]*回到 Plan 重评/);
   assert.match(recovery, /需求评审不适用下述通用回退和自查放行/);
@@ -418,8 +472,14 @@ test('requirements review survives delegation, recovery, stale approvals and mis
 
 test('requirements reviewer checks feasibility and traceability without writing or self-approving', async () => {
   const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  assert.deepEqual([...body.matchAll(/^(\d+)\. /gm)].map(m => Number(m[1])), Array.from({ length: 12 }, (_, i) => i + 1));
+  assert.match(body, /未分工时覆盖[^。]*十二个维度[^。]*分工时只核查分配范围/);
+  assert.match(body, /分工不明[^。]*不自行缩小范围/);
+  assert.match(body, /局部通过不能代表整体通过/);
   assert.match(body, /始终只读[^。]*不编辑任何文件[^。]*不做实验[^。]*不派生/);
   assert.match(body, /独立核对[^。]*源码、配置、调用方及测试/);
+  assertSharedEvidenceHandoff(body, 'requirements_review_high');
+  assert.match(body, /非共用[^。]*只读检索/);
   assert.match(body, /增量复评[^。]*原阻断[^。]*变化影响[^。]*独立判定当前版本/);
   assert.match(body, /未参与讨论的开发者[^。]*无需临场猜测关键决策/);
   assert.match(body, /需求正确性[^\n]*误解、遗漏和过度设计/);
@@ -437,6 +497,8 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(body, /定量要求[^。]*基线或对照[^。]*测量条件和方法/);
   assert.match(body, /需求追到任务[^。]*预期断言[^。]*反查每项改动/);
   assert.match(body, /首行只写“通过”或“不通过”/);
+  assert.match(body, /不通过[^。]*通过项及证据位置[^。]*阻断项[^。]*未核项/);
+  assert.match(body, /适用项未核[^。]*一律不通过/);
   assert.match(body, /缺少决定性证据，一律不通过/);
   assert.match(body, /最小补齐动作、责任方和解除条件/);
   const planner = path.join(repository, 'shared', 'skills', 'project-doc-planner');
@@ -780,19 +842,26 @@ test('workflow integration roles distinguish planned shared writes from conflict
   }
 });
 
+function assertSharedEvidenceHandoff(body, label) {
+  assert.match(body, /共用证据缺口[^。]*跨界风险[^。]*先报主代理[^。]*继续无关检查[^。]*获指派后再补查/, label);
+}
+
+function assertReviewScope(body, id, label) {
+  assert.match(body, /单人承担时完整核验[^。]*分工时独立核验分配范围内的全部适用项/, label);
+  assert.match(body, /仅对本范围下结论/, label);
+  assertSharedEvidenceHandoff(body, label);
+  assert.doesNotMatch(body, /(?:证据不足|发现关键未知)时停止并请求补充取证/, label);
+  assert.match(body, /增量复评[^。]*独立[^。]*扩查/, label);
+  assert.match(body, /复审时逐项回答派发任务附带的审查清单[^。]*清单未附时先请求补充/, label);
+  if (id.endsWith('_max')) assert.match(body, /明确要求的全局终审[^。]*独立完整核验/, label);
+}
+
 test('every review role answers the checklist attached to the dispatch', async () => {
-  const reviewRoles = [
-    ['glm', 'review_high'],
-    ['glm', 'review_max'],
-    ['gpt', 'review_high'],
-    ['gpt', 'review_xhigh'],
-    ['gpt', 'final_max'],
-    ['ds', 'flash_max']
-  ];
-  for (const [preset, id] of reviewRoles) {
-    const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
-    assert.match(body, /增量复评[^。]*独立[^。]*扩查/, `${preset}/${id}`);
-    assert.match(body, /复审时逐项回答派发任务附带的审查清单[^。]*清单未附时先请求补充/, `${preset}/${id} must answer the dispatched checklist`);
+  for (const [preset, roles] of Object.entries(reviewRoles)) {
+    for (const id of Object.keys(roles)) {
+      const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
+      assertReviewScope(body, id, `${preset}/${id}`);
+    }
   }
 });
 
