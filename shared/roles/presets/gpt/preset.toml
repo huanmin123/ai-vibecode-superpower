@@ -1,4 +1,4 @@
-description = "GPT 预设：Codex 11 角色，gpt-6.2-sol 承担只读取证，gpt-6.3-astra 承担写入、需求评审和通用审核。"
+description = "GPT 预设：Codex 10 角色，gpt-6.2-sol 承担只读搜索与取证，gpt-6.3-astra 承担写入、需求评审和通用审核。"
 
 [codex]
 
@@ -11,18 +11,18 @@ readonly = true
 model = "gpt-6.2-sol"
 
 [[codex.role]]
-id = "evidence_high"
-name = "gpt_6.2_sol_evidence_high"
-description = "只读取证与实施后预审角色。"
-model_reasoning_effort = "high"
+id = "evidence_medium"
+name = "gpt_6.2_sol_evidence_medium"
+description = "只读常规搜索、跨文件取证与实施后预审角色。"
+model_reasoning_effort = "medium"
 readonly = true
 model = "gpt-6.2-sol"
 
 [[codex.role]]
-id = "forensics_xhigh"
-name = "gpt_6.2_sol_forensics_xhigh"
+id = "forensics_high"
+name = "gpt_6.2_sol_forensics_high"
 description = "只读深入取证、复杂预审与升级调查角色。"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "high"
 readonly = true
 model = "gpt-6.2-sol"
 
@@ -59,9 +59,17 @@ readonly = true
 model = "gpt-6.3-astra"
 
 [[codex.role]]
+id = "write_low"
+name = "gpt_6.3_astra_write_low"
+description = "简单和常规写入叶节点。"
+model_reasoning_effort = "low"
+readonly = false
+model = "gpt-6.3-astra"
+
+[[codex.role]]
 id = "write_medium"
 name = "gpt_6.3_astra_write_medium"
-description = "受控简单写入叶节点。"
+description = "复杂契约写入角色。"
 model_reasoning_effort = "medium"
 readonly = false
 model = "gpt-6.3-astra"
@@ -69,23 +77,7 @@ model = "gpt-6.3-astra"
 [[codex.role]]
 id = "write_high"
 name = "gpt_6.3_astra_write_high"
-description = "常规契约写入角色。"
+description = "高难度与受保护写入、执行监管和集成负责人。"
 model_reasoning_effort = "high"
-readonly = false
-model = "gpt-6.3-astra"
-
-[[codex.role]]
-id = "write_xhigh"
-name = "gpt_6.3_astra_write_xhigh"
-description = "高复杂度契约写入角色。"
-model_reasoning_effort = "xhigh"
-readonly = false
-model = "gpt-6.3-astra"
-
-[[codex.role]]
-id = "write_max"
-name = "gpt_6.3_astra_write_max"
-description = "受保护写入、执行监管与集成负责人。"
-model_reasoning_effort = "max"
 readonly = false
 model = "gpt-6.3-astra"

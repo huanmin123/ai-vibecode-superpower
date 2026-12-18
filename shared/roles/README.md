@@ -201,7 +201,7 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 | 预设 | 目标宿主 | 单组角色数 | 模型与职责 |
 | --- | --- | ---: | --- |
-| [`gpt`](presets/gpt/preset.toml) | Codex | 11 | Sol 取证，Astra 负责写入、需求评审和通用审核，无需本地绑定 |
+| [`gpt`](presets/gpt/preset.toml) | Codex | 10 | Sol 搜索取证、Astra 写入各用 low、medium、high 三档。Astra 另设四个独立审核角色。无需本地绑定 |
 | [`glm`](presets/glm/preset.toml) | ZCode | 6 | `glm_flash` 用于取证和写入，`glm_main` 用于需求评审和通用审核 |
 | [`ds`](presets/ds/preset.toml) | ZCode | 4 | 共用 `ds_flash`。通用复审或终审使用 `ds_4.1_flash_max` 的全新实例，需求评审员独立设置 |
 
