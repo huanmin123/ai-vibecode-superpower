@@ -438,63 +438,48 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
+function assertReviewCoverage(rules) {
+  assertRule(rules, /首轮/, /覆盖完整清单/, /每个核查项(?:只有一名负责人|由一人负责)/, /跨模块接口/, /端到端行为/);
+  assertRule(rules, /(?:仅在|只有)覆盖完整/, /各范围均明确通过/, /无阻断或未决冲突/, /(?:时|才)整体通过/);
+  assertRule(rules, /漏项/, /错版/, /无有效回复/, /不得放行/, /只补缺失和受影响范围/);
+}
+
 test('review scope follows independent work and coverage is checked before accepting any stage', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assert.match(rules, /按等级分别安排需求评审和实施后复审[^。]*深度复审/);
-  assert.match(rules, /主代理[^。]*独立核查[^。]*协调成本[^。]*宿主能力[^。]*自行决定子代理数量[^。]*不预设人数或上限/);
-  assert.doesNotMatch(rules, /^\*\*审核分工.*\d+\s*(?:个|名|人|位)/m);
-  assert.match(rules, /共用证据多的检查放在一起/);
-  assertRule(rules, /主代理直接派发只读实例/, /并行.*同一角色的不同实例/, /审核者不得再派发/);
-  assert.match(rules, /并发受限[^。]*合并[^。]*分批[^。]*不降低资格和覆盖/);
-  assert.match(rules, /同一阶段和版本[^。]*共享证据[^。]*各自范围及清单/);
-  assert.match(rules, /已安装角色的评审标准[^。]*十二个维度[^。]*分组/);
-  assert.match(rules, /跨模块接口与端到端行为[^。]*指定一人/);
-  assert.match(rules, /首轮合计覆盖完整清单[^。]*每个核查项只有一名负责人/);
-  assert.match(rules, /分配范围内判断适用性[^。]*独立核验[^。]*不适用的理由/);
-  assert.match(rules, /不通过[^。]*通过项及依据[^。]*阻断项[^。]*未核项/);
-  assert.match(rules, /覆盖完整、各范围均明确通过且无阻断或未决冲突，整体才通过/);
-  assert.match(rules, /局部通过不能代表整体[^。]*不投票[^。]*不追加全量汇总审核/);
-  assert.match(rules, /漏项、错版或无有效回复时不得放行[^。]*保留有效结果[^。]*只补缺失和受影响范围/);
-  assert.match(workflowStage(workflow, 'Critique'), /分配给该实例的审查清单/);
+  assertRule(rules, /主代理/, /按等级/, /直接派发独立只读实例/, /审核者不得再派发/);
+  assertRule(rules, /人数.*自定/, /并发.*不降低资格和覆盖/);
+  assertRule(rules, /需求评审/, /实施后复审/, /深度复审/, /已安装角色标准/);
+  assertRule(rules, /独立核实/, /适用项/, /不适用的理由/);
+  assertRule(rules, /原始回复/, /版本/, /范围/, /结论/, /逐项结论及依据/, /通过项/, /阻断项/, /未核项/, /不通过/);
+  assertRule(rules, /主代理核对/, /职责/, /独立性/, /只读/, /阶段/, /版本/, /原始回复/);
+  assertRule(rules, /不得投票/, /代签/, /追加全量汇总审核/);
+  assertRule(rules, /全局终审/, /一个合格终审实例/, /独立完整核验/, /专项要求仍有效/);
+  assertReviewCoverage(rules);
+  assertReviewCoverage(rules.replace('只有一名负责人', '由一人负责'));
+  for (const [from, to] of [[/只有一名负责人|由一人负责/, '可无人负责'], ['各范围均明确通过', '任一范围通过'], ['不得放行', '可以放行']]) {
+    assert.throws(() => assertReviewCoverage(rules.replace(from, to)), assert.AssertionError);
+  }
 });
 
 test('workflow reuses verified evidence within each independent review and expands on uncertainty', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assert.match(rules, /主代理随任务[^。]*角色[^。]*流程要求/);
-  assert.match(rules, /文件路径[^。]*关键符号[^。]*验证结果[^。]*缺口[^。]*版本[^。]*未提交变更/);
-  assert.match(rules, /沿用仍有效的证据[^。]*变化和缺口/);
-  assert.match(rules, /版本、环境和覆盖范围相符[^。]*原始结果可核[^。]*不因换人重跑验证/);
-  assert.match(rules, /子代理报告[^。]*检索失败和已查范围[^。]*主代理转交/);
-  assert.match(rules, /失败不等于无匹配[^。]*缩小范围或换证据[^。]*不原样重试/);
-  assert.match(rules, /标明共用依据/);
-  assert.match(rules, /共用依据缺失或路径失效[^。]*先逐级上报[^。]*继续无关检查/);
-  assert.match(rules, /合并同一缺口[^。]*复用正在进行的调查[^。]*只派一人补查[^。]*共享结果/);
-  assert.match(rules, /非共用路径不符[^。]*只读检索[^。]*报告已查范围/);
-  assertRule(workflowStage(workflow, 'Explore'), /分工时/, /证据缺口/, /只读角色/, /互补任务/);
-  assert.match(rules, /同一阶段、同一类审核[^。]*原结论[^。]*未决问题[^。]*前后差异[^。]*修订证据[^。]*交互影响重新分工/);
-  assert.match(rules, /原结论及依据[^。]*通过项和证据位置/);
-  assert.match(rules, /交接遗漏先补原回复/);
-  assert.match(rules, /新实例[^。]*复评要求[^。]*不能假定/);
-  assert.match(rules, /核对基线[^。]*独立核实未决问题[^。]*调用方和既有行为/);
-  assert.match(rules, /已覆盖[^。]*本轮独立确认未受影响[^。]*引用原证据和原结论[^。]*不重复/);
-  assert.match(rules, /本轮核查与沿用项[^。]*当前版本重新给出结论/);
-  assert.match(rules, /基线不明[^。]*证据缺失或冲突[^。]*新风险[^。]*扩查[^。]*无法划定范围[^。]*完整核查/);
-  assert.match(rules, /不得凭旧结论放行/);
-  assert.match(rules, /全局终审由一个合格终审实例独立完整核验[^。]*专项审查仍按其要求/);
-  assert.match(workflowStage(workflow, 'Plan'), /增量复评[^。]*重新独立评审/);
-  const critique = workflowStage(workflow, 'Critique');
-  assert.match(critique, /新的独立复审者[^。]*增量复评/);
-  assert.match(critique, /未受影响的清单项[^。]*引用原依据/);
+  assertRule(rules, /适用规则/, /范围/, /阶段/, /版本/, /未提交变更/, /文件路径/, /关键符号/, /已核事实/, /验证结果/, /缺口/);
+  assertRule(rules, /版本/, /环境/, /覆盖范围相符/, /原始结果可核/, /复用验证/, /只补变化和缺口/);
+  assertRule(rules, /检索失败/, /报告原始错误/, /已查范围/, /不能当作无匹配/);
+  assertRule(rules, /共用证据/, /路径失效/, /跨界风险/, /主代理/, /只由一人补查/, /共享结果/);
+  assertRule(rules, /同阶段同类审核/, /新实例/, /原回复及依据/, /通过项/, /证据位置/, /未决项/, /差异/, /修订证据/);
+  assertRule(rules, /独立核对基线/, /复核范围限于/, /未决项/, /变化/, /调用方/, /既有行为/);
+  assertRule(rules, /仅对独立确认未受影响/, /沿用原依据和结论/, /区分复核与沿用项/, /完整覆盖当前版本/);
+  assertRule(rules, /基线不明/, /缺证/, /冲突/, /遗漏/, /新风险/, /扩查/, /范围不明则完整核查/);
+  assertRule(workflowStage(workflow, 'Plan'), /增量复评/, /重新独立评审/);
+  assertRule(workflowStage(workflow, 'Critique'), /新的独立复审者/, /增量复评/);
 });
 
 test('reviewers recheck affected findings on new evidence even within the same version', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assert.match(rules, /新证据[^。]*版本未变[^。]*依赖[^。]*受影响项[^。]*暂停采信[^。]*已返回或在审/);
-  assert.match(rules, /只对这些项[^。]*新证据[^。]*审核者独立核实[^。]*更新结论后再采信/);
-  assert.match(rules, /影响不明[^。]*增量复评扩查/);
+  const rules = markdownSection(await readFile(skillBase, 'utf8'), '阶段要求').split('### Explore')[0];
+  assertRule(rules, /新证据/, /版本未变/, /暂停采信受影响/, /在审/, /已返回/, /审核者独立核实并更新/);
 });
 
 test('a wait timeout does not transfer ownership and late counterevidence still matters', async () => {
@@ -524,11 +509,8 @@ test('workflow justifies all three recommendations and keeps independent post-re
   assertRule(normal, /开工前.*专职需求评审.*明确通过/, /实施后.*须独立复审/);
   assert.doesNotMatch(scope, /所有实施任务[^。]*独立需求评审|按整体影响自主分级/);
   assert.match(workflowStage(workflow, 'Critique'), /轻量审核和正常审核均派发未参与本次写入的独立复审者/);
-  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assert.match(rules, /清单可只列项名和关键风险[^。]*不重复角色说明/);
-  assert.match(rules, /主代理先核对最小改法、应保留的行为和关键反例/);
-  assert.match(rules, /轻量审核只派独立后审[^。]*实际差异和验证记录/);
-  assert.match(rules, /仅因具体风险或缺证扩查[^。]*适用项查全、证据充分即结束/);
+  assertRule(workflowStage(workflow, 'Explore'), /简单任务/, /最小改法/, /应保留的行为/, /关键反例/, /证据充分/, /适用项查全/);
+  assertRule(workflowStage(workflow, 'Critique'), /轻量审核/, /独立复审者/);
   assert.match(workflowStage(workflow, 'Plan'), /优先复用现有路径/);
   assert.match(workflowStage(workflow, 'Work'), /简单任务[^。]*主代理/);
 });
@@ -600,9 +582,9 @@ test('requirements review gates normal implementation and handoff plans even in 
   assert.match(scope, /内部计划随任务分级/);
   assertRule(scope, /未通过只交.*草案和缺口/, /通过.*不自动授权实施/);
   assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
-  assert.match(plan, /只有全部必要范围通过才形成当前阶段的通过记录[^。]*原始回复/);
+  assertRule(plan, /需求评审通过记录/, /阶段/, /范围/, /排除项/, /追溯/, /原始回复/);
   assert.match(plan, /缺证、不通过或有条件通过[^。]*重新独立评审/);
-  assert.match(plan, /不得用计划中自填的结论代签/);
+  assertRule(markdownSection(workflow, '阶段要求'), /不得投票/, /代签/);
   assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
   assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段回到 Plan 复核风险和原选择的适用范围/);
 });
@@ -687,7 +669,20 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(template, /代码依据[^。\n]*关键定义、函数及其调用方/);
   const deepDive = await readFile(path.join(repository, 'shared', 'skills', 'deep-dive-review', 'SKILL.md'), 'utf8');
   assert.match(deepDive, /修复或写入项目测试[^。]*通过独立需求评审/);
-  assert.match(deepDive, /单点 bug.*分级处理/);
+  assertSingleFixRouting(deepDive);
+});
+
+function assertSingleFixRouting(text) {
+  assert.match(text, /单点(?:\s*bug\s*(?:修复)?|修复)\s*(?:须|应)?按\s*`orchestrate-model-workflow`\s*分级处理/u);
+}
+
+test('workflow keeps single fixes subject to grading across equivalent wording', () => {
+  for (const term of ['单点 bug', '单点 bug 修复', '单点修复']) {
+    const rule = term + '按 `orchestrate-model-workflow` 分级处理。';
+    assertSingleFixRouting(rule);
+    assert.throws(() => assertSingleFixRouting(rule.replace('分级处理', '无需分级处理')), assert.AssertionError);
+    assert.throws(() => assertSingleFixRouting(rule.replace('按', '不按')), assert.AssertionError);
+  }
 });
 
 test('delegated questions and evidence gaps follow the direct parent chain', async () => {
@@ -719,20 +714,18 @@ test('GPT write tiers can delegate only simple writes to the write_low leaf', as
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 27);
+  const files = await readdir(presetsRoot, { recursive: true, withFileTypes: true });
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
     return [match[2], match[1]];
   }));
-  for (const preset of ['glm', 'gpt', 'ds']) {
-    const presetFile = path.join(presetsRoot, preset, 'preset.toml');
-    assert.equal(entries.get(`${preset}/preset.toml`), normalizedHash(await readFile(presetFile)), `preset manifest hash mismatch: ${preset}/preset.toml`);
-    const roleDir = path.join(presetsRoot, preset, 'roles');
-    for (const file of (await readdir(roleDir)).filter((name) => name.endsWith('.md')).sort()) {
-      const rel = `${preset}/roles/${file}`;
-      assert.equal(entries.get(rel), normalizedHash(await readFile(path.join(roleDir, file))), `preset manifest hash mismatch: ${rel}`);
-    }
+  assert.equal(entries.size, lines.length, 'duplicate preset manifest entry');
+  const sources = files.filter(file => file.isFile()).map(file =>
+    path.relative(presetsRoot, path.join(file.parentPath, file.name)).split(path.sep).join('/'));
+  assert.deepEqual([...entries.keys()].sort(), sources.sort(), 'manifest must cover exactly the preset sources');
+  for (const rel of sources) {
+    assert.equal(entries.get(rel), normalizedHash(await readFile(path.join(presetsRoot, rel))), 'preset manifest hash mismatch: ' + rel);
   }
 });
 
@@ -742,6 +735,11 @@ test('shared role bodies match every generated preset copy', async () => {
   const targets = targetText.split(/\r?\n/);
   for (const preset of ['gpt', 'glm', 'ds']) {
     assert.ok(targets.includes(`${preset}/roles/requirements_review_high.md`), `missing reviewer sync target: ${preset}`);
+  }
+  for (const preset of ['ds', 'glm']) {
+    for (const role of ['review_high', 'review_max', 'write_high']) {
+      assert.ok(targets.includes(`${preset}/roles/${role}.md`), `missing sync target: ${preset}/${role}`);
+    }
   }
   for (const target of targets) {
     const source = await readFile(path.join(sharedBodiesRoot, path.basename(target)), 'utf8');
@@ -879,13 +877,17 @@ test('skill skeletons require fresh-instance review when a role carries both dut
 
 test('workflow rejects pre-review sign-off, stale coverage and repeated disputes', async () => {
   const workflow = await readFile(skillBase, 'utf8');
-  const critique = workflowStage(workflow, 'Critique');
   const promote = workflowStage(workflow, 'Promote');
   const recovery = markdownSection(workflow, '错误与恢复');
-  assert.match(critique, /派发和采信[^。]*职责[^。]*独立性[^。]*只读/);
-  assert.match(critique, /预审[^。]*不能代替[^。]*正式复审[^。]*终审/);
-  assert.match(critique, /不能代替正式复审或终审[^。]*增量复评同样适用/);
-  assert.match(critique, /原始回复[^。]*版本[^。]*覆盖范围/);
+  const checkAuthority = text => {
+    assertRule(workflowStage(text, 'Critique'), /取证和预审(?:不能|不得)代替正式复审或终审/, /增量复评同样适用/);
+    assertRule(markdownSection(text, '角色选择'), /通用复审和用户确认(?:不能|不得)代替需求评审/);
+  };
+  checkAuthority(workflow);
+  for (const subject of ['取证和预审', '通用复审和用户确认']) {
+    const changed = workflow.replace(new RegExp(subject + '(?:不能|不得)代替'), subject + '可直接代替');
+    assert.throws(() => checkAuthority(changed), assert.AssertionError);
+  }
   assert.match(promote, /最终版本[^。]*未提交变更[^。]*验证证据/);
   assert.match(promote, /免审由主代理核实自动免审依据或用户选择仍有效且未触底线[^。]*轻量审核和正常审核须有覆盖最终版本的独立复审通过结论/);
   assert.match(promote, /非阻断建议默认只报告[^。]*不自动修改或送审/);
@@ -947,7 +949,19 @@ test('workflow routes role variants by the current provider model', async () => 
   assert.match(selection, /只有 `model:`[^。]*完全一致/);
   assert.match(selection, /无标注[^。]*按职责/);
   assert.doesNotMatch(selection, /You are powered by/);
-  assert.match(recovery, /回退[^。]*角色选择[^。]*跨组[^。]*跨 provider/);
+  assertFallbackBoundary(recovery);
+});
+
+function assertFallbackBoundary(text) {
+  assertRule(text, /回退/, /角色选择/, /(?:禁止|不得)跨组(?:或|、)跨\s*provider\s*借用变体/);
+}
+
+test('workflow fallback cannot cross either group or provider', () => {
+  const rule = '回退受角色选择限制，禁止跨组或跨 provider 借用变体。';
+  assertFallbackBoundary(rule.replace('禁止', '不得').replace('或', '、'));
+  for (const replacement of ['允许跨组或跨 provider', '禁止跨组或允许跨 provider', '禁止跨组', '禁止跨 provider']) {
+    assert.throws(() => assertFallbackBoundary(rule.replace('禁止跨组或跨 provider', replacement)), assert.AssertionError);
+  }
 });
 
 test('workflow checks authorization before selecting protected execution', async () => {
@@ -1029,15 +1043,29 @@ test('workflow blocker conditions stay attached to their verdict across reorderi
   }
 });
 
+function assertOrdinaryWriter(body) {
+  assertRule(body, /复杂契约/, /受保护写入/, /共享状态处理/, /复杂集成/, /停止并交回主代理派发 `\{\{role:write_max\}\}`/);
+  assertRule(body, /普通共享文件/, /仅可按计划串行修改/);
+  assert.doesNotMatch(body, /共享状态[^。]*(?:补齐授权|可(?:直接)?(?:处理|写入|代替))|串行写入共享文件、数据或外部状态/);
+}
+
 test('workflow integration roles distinguish planned shared writes from conflicts', async () => {
-  for (const [preset, id] of [['glm', 'write_high'], ['glm', 'write_max'], ['ds', 'write_high'], ['ds', 'write_max']]) {
-    const body = await readFile(path.join(presetsRoot, preset, 'roles', id + '.md'), 'utf8');
-    assertWriteGate(body, id);
-    assert.match(body, /共享状态[^。]*向主代理说明风险并补齐授权/);
-    assert.match(body, /严格执行已确定的步骤/);
-    assert.match(body, /按计划串行写入共享文件、数据或外部状态/);
-    assert.match(body, /未决选择[^。]*责任或资源冲突[^。]*计划外共享写入[^。]*范围漂移[^。]*停止并返回证据/);
-    assert.doesNotMatch(body, /[、，]共享写入或范围漂移时停止/);
+  for (const preset of ['glm', 'ds']) {
+    for (const id of ['write_high', 'write_max']) {
+      const body = await readFile(path.join(presetsRoot, preset, 'roles', id + '.md'), 'utf8');
+      assertWriteGate(body, id);
+      assertRule(body, /未决选择/, /责任或资源冲突/, /计划外共享写入/, /范围漂移/, /停止并返回证据/);
+      assert.doesNotMatch(body, /[、，]共享写入或范围漂移时停止/);
+      if (id === 'write_high') {
+        assertOrdinaryWriter(body);
+        assert.throws(() => assertOrdinaryWriter(body.replace('停止并交回主代理派发', '可直接代替')), assert.AssertionError);
+        assert.throws(() => assertOrdinaryWriter(body + '共享状态可补齐授权后写入。'), assert.AssertionError);
+      } else {
+        assertRule(body, /负责/, /受保护写入/, /共享状态处理/, /集成/);
+        assertRule(body, /共享状态/, /向主代理说明风险并补齐授权/);
+        assertRule(body, /按计划串行写入共享文件、数据或外部状态/);
+      }
+    }
   }
 });
 
@@ -1278,6 +1306,13 @@ test('test strategy skill references resolve and installers register it', async 
   const skillDir = path.join(repository, 'shared', 'skills', 'test-strategy');
   const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
   assert.match(text, /^---\r?\nname: test-strategy\r?\n/);
+  const timing = markdownSection(await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8'), '何时运行');
+  for (const guidance of [text, timing]) {
+    assert.match(guidance, /最终验收/);
+    assertRule(guidance, /已评审/, /阶段或实验/, /真实环境/, /才能继续/, /授权范围内提前/, /最小相关/);
+  }
+  assert.match(timing, /用户明确指定执行时机时以其为准/);
+  assert.match(timing, /缺少授权.*暂停依赖该结论/);
   assert.doesNotMatch(text, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/);
   const prose = text.replace(/<!--[\s\S]*?-->/g, '')
     .replace(/^\s*(```|~~~)[^\n]*\n[\s\S]*?^\s*\1[^\n]*$/gm, '')
@@ -1305,7 +1340,9 @@ test('security audit skill is guidance-first, attacker-oriented, and evidence-ga
   for (const phrase of ['攻击者视角', '外部核实', '证据准入', '覆盖台账', '时效性', '攻击路径', 'not-covered', '不夸大', 'exhaustive', '覆盖空间', '覆盖审计']) {
     assert.match(text, new RegExp(phrase));
   }
-  assert.match(text, /不是漏洞清单/);
+  assert.match(text, /零确认.*已覆盖范围内未确认漏洞/);
+  assert.match(text, /未参与该项取证的实例.*复核/);
+  assert.match(text, /独立性缺失.*报告未完成/);
   assert.match(text, /不凭记忆/);
   assert.doesNotMatch(text, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/);
   for (const ref of [
@@ -1318,6 +1355,18 @@ test('security audit skill is guidance-first, attacker-oriented, and evidence-ga
     assert.match(content, /^# /, `reference must have a heading: ${ref}`);
     assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
   }
+  const recon = await readFile(path.join(skillDir, 'references', 'recon.md'), 'utf8');
+  const loop = await readFile(path.join(skillDir, 'references', 'review-loop.md'), 'utf8');
+  assert.match(recon, /找不到注册点[^。]*lead/);
+  assert.match(recon, /网关.*仅凭组件存在不能认定授权控制有效/);
+  assert.match(loop, /未接线.*证实不可达才记 .*clean.*缺少可达性证据记 .*lead/);
+  assert.match(loop, /网关作为唯一防护.*路径覆盖.*控制有效.*clean.*部署条件未核实.*needs-runtime/);
+  const fixtureRule = loop.split(/\r?\n/).find(line => line.includes('fixture'));
+  assert.match(fixtureRule, /部署假设.*不可达.*状态判定/);
+  assert.match(loop, /clean.*已排查.*控制有效或不可达/);
+  assert.doesNotMatch(loop, /补进本表/);
+  assertRule(loop, /表外/, /证据/, /本次台账/);
+  assert.doesNotMatch(fixtureRule, /默认记.*clean/);
   const research = await readFile(path.join(skillDir, 'references', 'external-research.md'), 'utf8');
   assert.match(research, /不编造 CVE/);
   assert.match(research, /检索日期/);
@@ -1344,6 +1393,9 @@ test('security audit skill is guidance-first, attacker-oriented, and evidence-ga
 
 test('security audit fixture markers are unique, complete, and machine-checkable', async () => {
   const fixture = path.join(repository, 'tests', 'fixtures', 'security-audit');
+  const instructions = await readFile(path.join(fixture, 'README.md'), 'utf8');
+  assert.match(instructions, /不执行应用代码/);
+  assert.doesNotMatch(instructions, /测试客户端注入|按 [NP]\d+ .*伪造/);
   const markers = JSON.parse(await readFile(path.join(fixture, 'markers.json'), 'utf8'));
   const answerKey = await readFile(path.join(fixture, 'answer-key.md'), 'utf8');
   assert.ok(Array.isArray(markers) && markers.length >= 20, 'fixture must cover planted findings and traps');
@@ -1360,7 +1412,7 @@ test('security audit fixture markers are unique, complete, and machine-checkable
   assert.ok(markers.some((item) => item.expect === 'trap'), 'fixture must include false-positive traps');
   const seen = new Set();
   let category;
-  for (const line of answerKey.split('\n')) {
+  for (const line of answerKey.split(/\r?\n/)) {
     if (line.startsWith('## ')) category = line === '## 预期发现' ? 'finding' : line === '## 误报陷阱' ? 'trap' : undefined;
     const id = category && line.match(/^\| ([A-Z][0-9]+) \|/)?.[1];
     if (!id) continue;
@@ -1372,6 +1424,120 @@ test('security audit fixture markers are unique, complete, and machine-checkable
     assert.ok(line.includes(`| \`${item.file}\` | \`${item.marker}\` |`), `wrong file or marker: ${id}`);
   }
   assert.deepEqual([...seen].sort(), [...byId.keys()].sort(), 'answer key must contain every marker');
+});
+
+for (const platform of ['PowerShell', 'POSIX']) {
+  const windows = platform === 'PowerShell';
+  const options = { skip: windows && process.platform !== 'win32' };
+  async function runInstaller(t, client, preset, verify) {
+    const command = windows ? 'pwsh.exe' : await findPosixShell();
+    if (!command) return t.skip('POSIX shell is unavailable');
+    const root = await mkdtemp(path.join(repository, '.codex-merge-contract-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const home = path.join(root, 'home');
+    const target = path.join(root, '.' + client);
+    await mkdir(target);
+    const env = { ...process.env, [windows ? 'USERPROFILE' : 'HOME']: home,
+      [client === 'codex' ? 'CODEX_HOME' : 'ZCODE_HOME']: windows ? target : posixHome(target) };
+    const args = windows
+      ? ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', client, '-Preset', preset]
+      : ['install.sh', client, preset];
+    await verify(target, home, (groups) => runResult(command,
+      groups ? [...args, windows ? '-Variants' : '--variants', groups] : args, { cwd: repository, env }));
+  }
+
+  test(platform + ' merges quoted TOML tables and provider keys without expanding user values', options, async (t) => {
+    await runInstaller(t, 'codex', 'gpt', async (target, home, install) => {
+      const config = path.join(target, 'config.toml');
+      const input = [
+        'keep = "$CODEX_HOME/<CODEX_HOME>/<GLOBAL_HOME>"',
+        '["agents"] # keep header note',
+        'max_depth = 1',
+        "['features']",
+        'goals = false',
+        '[model_providers.demo]',
+        '"request_max_retries" = 1',
+        "'stream_max_retries' = 2",
+        '"stream_idle_timeout_\\u006d\\U00000073" = 3',
+        '"Request_max_retries" = 7',
+        '[custom."agents"]',
+        '"request_max_retries" = 4',
+      ];
+      await writeFile(config, input.join('\n') + '\n');
+      const result = await install();
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      const output = await readFile(config, 'utf8');
+      for (const line of [input[0], '# keep header note', input[9], input[10], input[11]]) assert.ok(output.includes(line), output);
+      assert.equal(output.match(/^\[agents\]/gm)?.length, 1);
+      assert.equal(output.match(/^\[features\]/gm)?.length, 1);
+      assert.doesNotMatch(output, /^\[["'](?:agents|features)["']\]/m);
+      assert.match(output, /^max_depth = 5$/m);
+      assert.match(output, /^goals = true$/m);
+      const provider = output.split('[model_providers.demo]')[1].split('[custom.')[0];
+      assert.doesNotMatch(provider, /^["'](?:request_|stream_)/m);
+      assert.match(provider, /^request_max_retries = 120$/m);
+      assert.match(provider, /^stream_max_retries = 120$/m);
+      assert.match(provider, /^stream_idle_timeout_ms = 300000$/m);
+      const duplicate = '[model_providers.demo]\nrequest_max_retries = 1\n"request_max_retries" = 2\n';
+      await writeFile(config, duplicate);
+      const rejected = await install();
+      assert.notEqual(rejected.code, 0);
+      assert.match(rejected.stdout + rejected.stderr, /repeated managed (?:TOML )?key/i);
+      assert.equal(await readFile(config, 'utf8'), duplicate);
+    });
+  });
+
+  test(platform + ' warns only for selected mixed-provider groups in multi-group installs', options, async (t) => {
+    await runInstaller(t, 'zcode', 'glm', async (target, home, install) => {
+      await seedModelBindings(home, {
+        glm_flash_b: 'flash-provider/Flash', glm_main_b: 'main-provider/Main',
+        glm_flash_c: 'extra/Flash', glm_main_c: 'extra/Main',
+      });
+      for (const groups of ['default,b', 'b', 'default,c']) {
+        const result = await install(groups);
+        const output = result.stdout + result.stderr;
+        assert.equal(result.code, 0, output);
+        const warnings = output.match(/group '[^']+' uses multiple providers/g) ?? [];
+        assert.deepEqual(warnings, groups === 'default,b' ? ["group 'b' uses multiple providers"] : [], output);
+        if (warnings.length) {
+          assert.match(output, /review/i);
+          assert.doesNotMatch(output, /flash-provider\/Flash|main-provider\/Main/);
+        }
+      }
+    });
+  });
+}
+
+test('POSIX rollback preserves originals if the backup move fails before or after moving', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.codex-rollback-contract-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = path.join(root, '.codex');
+  await mkdir(target);
+  const original = path.join(target, 'AGENTS.md');
+  await writeFile(original, 'original\n');
+  await writeFile(path.join(root, 'mv'), [
+    '#!/bin/sh',
+    'case "${3:-}" in',
+    '  */backups/backup-*/AGENTS.md)',
+    '    if [ "$FAIL_AT" = after ]; then "$REAL_MV" "$@" || exit 1; fi',
+    '    echo "injected failure $FAIL_AT backup move" >&2',
+    '    exit 77 ;;',
+    'esac',
+    'exec "$REAL_MV" "$@"',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  for (const mode of ['before', 'after']) {
+    const result = await runResult(shell, ['-c',
+      'REAL_MV=$(command -v mv) || exit 1; export REAL_MV; PATH="$PWD/$1:$PATH"; export PATH; exec sh install.sh codex gpt',
+      'rollback-test', posixHome(root)], {
+      cwd: repository, env: { ...process.env, CODEX_HOME: posixHome(target), FAIL_AT: mode },
+    });
+    assert.equal(result.code, 77, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes('injected failure ' + mode + ' backup move'));
+    assert.equal(await readFile(original, 'utf8'), 'original\n');
+  }
 });
 
 test('PowerShell installer deploys the standalone skill into an isolated nested home', { skip: process.platform !== 'win32' }, async (t) => {
@@ -2975,23 +3141,28 @@ test('deep dive review defaults to report-only and has executable convergence ru
     assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
   }
   const matrix = await readFile(path.join(skillDir, 'references', 'attack-matrix.md'), 'utf8');
-  assert.match(matrix, /列的定义/);
-  assert.match(matrix, /n\/a \| 理由/);
-  assert.match(matrix, /书面豁免/);
+  assertRule(matrix, /视角/, /行列/, /模块/);
+  assertRule(matrix, /n\/a/, /理由/);
+  assertRule(matrix, /矩阵/, /文字/, /依据/);
+  assertRule(matrix, /只有用户裁决/, /提前收口/, /未满足/);
+  assert.match(matrix, /新增视角.*本次台账.*不.*修改技能/);
+  assert.doesNotMatch(matrix, /沉淀回本清单/);
   const ledger = await readFile(path.join(skillDir, 'references', 'ledger-template.md'), 'utf8');
   assert.match(ledger, /授权模式/);
   assert.match(ledger, /问题记录：<实际路径或正文锚点>/);
   assert.match(ledger, /收敛预算/);
+  assert.match(markdownSection(ledger, '覆盖记录'), /\(attack-matrix\.md#/);
+  for (const guide of [matrix, ledger]) assert.doesNotMatch(guide, /30\s*格/);
   assert.match(ledger, /duplicate[^。]*。重复项指向原编号，不新增确认数/);
   const round = await readFile(path.join(skillDir, 'references', 'review-round.md'), 'utf8');
   const passing = markdownSection(round, '通过语义');
-  assert.match(passing, /fix 模式零 B 类确认且零回归可计入干净轮/);
-  assert.match(passing, /回归确认即重置计数/);
-  assert.match(passing, /report-only 模式当轮出现任何新的确认项均不能计入连续干净轮/);
-  assert.match(passing, /三轮不同视角与覆盖条件/);
+  assert.match(passing, /新增线索.*回归.*第 2 步.*独立证伪.*确认后.*分级/);
+  assert.match(passing, /干净轮.*第 6 步.*授权模式.*视角.*覆盖/);
+  assert.doesNotMatch(passing, /新增问题按.*第 3、4 步/);
   assert.doesNotMatch(passing, /A\/B\/C 分级走修复流/);
   const verifier = await readFile(path.join(skillDir, 'references', 'verifier-protocol.md'), 'utf8');
   assert.match(verifier, /行号错误时以实际代码为准/);
+  for (const state of ['confirmed', 'refuted', 'undetermined', 'duplicate']) assert.ok(verifier.includes(state));
   for (const reference of [ledger, verifier]) {
     assert.match(reference, /两种模式的 C 类都进裁决清单，收口时移交/);
   }
@@ -3001,14 +3172,16 @@ test('deep dive review defaults to report-only and has executable convergence ru
   const reproduction = markdownSection(verifier, '测试钉住优先');
   assert.match(reproduction, /report-only 模式[^\n]*不得以验证为由写入目标项目/);
   const attacker = await readFile(path.join(skillDir, 'references', 'attacker-brief.md'), 'utf8');
-  const quality = markdownSection(attacker, '质量要点（实战教训）');
-  assert.match(quality, /验证者须是未参与同项工作的全新实例，可使用同一角色档位/);
-  assert.doesNotMatch(quality, /验证者与攻击者不同角色档位/);
-  const admission = markdownSection(text, '准入前提（缺一不开工）');
+  assert.match(attacker, /逐项.*结论和证据.*新增缺陷.*回归.*未解决项.*未核项/);
+  assert.doesNotMatch(attacker, /只报告前几轮未覆盖/);
+  assert.match(attacker, /零新增缺陷.*未检查不能算通过/);
+  assert.match(attacker, /验证者须是未参与同项工作的全新实例，可使用同一角色档位/);
+  assert.doesNotMatch(attacker, /验证者与攻击者不同角色档位/);
+  const admission = markdownSection(text, '准入前提');
   assert.doesNotMatch(admission, /授权模式必须显式确认/);
   assert.match(admission, /用户显式发起即采用 report-only/);
   assert.match(admission, /只有用户明确同意 A 类即修权才进入 fix 模式/);
-  const authorization = markdownSection(text, '交互与授权模型（核心）');
+  const authorization = markdownSection(text, '交互与授权模型');
   assert.match(authorization, /无感知[^。\n]*A 类[^。\n]*可观察[^。\n]*B 类/);
   assert.match(authorization, /证据不足[^。\n]*undetermined/);
   assert.match(verifier, /\[SKILL\.md\]\(\.\.\/SKILL\.md\)/);
@@ -3018,7 +3191,7 @@ test('deep dive review defaults to report-only and has executable convergence ru
   for (const target of ['源码', '配置', '项目测试', '文档']) assert.ok(reportOnly.includes(target));
   assert.match(reportOnly, /复现也不得写入这些对象/);
   const discipline = markdownSection(text, '纪律');
-  assert.match(markdownSection(text, '流程'), /攻击轮.*只喂.*台账脉络.*聚焦范围.*攻击点清单/);
+  assert.match(markdownSection(text, '流程'), /攻击轮.*只提供.*台账脉络.*聚焦范围.*攻击点清单/);
   assert.doesNotMatch(discipline, /子代理上下文只含/);
   assert.match(discipline, /禁止投喂全仓/);
   assertRule(discipline, /修复/, /独立需求评审/, /实施后复审/, /派发/, /交接/, /回退/,
@@ -3038,9 +3211,13 @@ test('deep dive review defaults to report-only and has executable convergence ru
   const setup = workflow.slice(workflow.indexOf('**0 建档**'), workflow.indexOf('**1 假设穷举'));
   assert.match(setup, /指定不落盘时只用会话正文/);
   const termination = workflow.slice(workflow.indexOf('**6 终止**'));
+  assert.match(termination, /\[终态复核\]\(references\/review-round\.md#终态复核\)/);
   assert.match(termination, /连续三轮视角互不相同/);
+  assertRule(termination, /覆盖矩阵/, /依据/, /n\/a/);
   assert.match(termination, /\| 模式 \| 连续干净轮的条件 \| C 类首次确认 \|/);
   assert.match(termination, /\| fix \| 连续 3 轮零 B 类确认、零回归[^|]*\| 登记待裁决，不重置计数 \|/);
   assert.match(termination, /\| report-only \| 连续 3 轮无新确认项，任何新确认均重置计数 \| 属于新确认，重置计数 \|/);
   assert.match(termination, /已有 C 类待裁决项不重复计数，也不阻塞收口/);
+  assertRule(termination, /fix/, /每批落点复核/, /无未处置的 A\/B 类待修项/);
+  assertRule(termination, /需求评审/, /实施后复审/, /受阻/, /不得计为完成/);
 });

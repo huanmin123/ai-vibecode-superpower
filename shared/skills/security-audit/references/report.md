@@ -16,7 +16,7 @@
 - 部署假设：<公网/内网/未知，以及依据>
 - 工具：<名称/版本/规则或数据库版本>
 
-## 结论摘要（≤10 行）
+## 结论摘要
 - 确认发现：P0 x 条，P1 x 条，P2 x 条，P3 x 条
 - 最需要先处理的三项及原因
 - 待运行时验证：x 条
@@ -63,6 +63,13 @@
 ```
 
 ## 2 Finding 模板
+
+需要结构化交付时，沿用以下证据字段。正文可按问题组织，无需重复输出两种格式。
+
+- 标识与分级用 `id`、`title`、`status`、`class`、`asvs`、`severity`、`priority`、`confidence`。
+- `attacker` 记录 profile、already_has、goal。`evidence_by_layer` 逐层记录 layer、level、locator、claim。`evidence_kind` 按下文选择 data-flow、authorization、state-transition、concurrency 或 non-code，在 `evidence` 中给出依据。
+- `controls` 说明 expected、actual、effectiveness。`impact` 说明影响，`refutation` 记录每项 check 和 result，`external_sources` 保留 id、url、retrieved 和 claim。
+- `remediation` 和 `verification` 说明修复位置、做法与复核方式。
 
 按问题类型选择证据形态。数据流记录来源、传播和敏感操作；授权问题记录主体、对象、控制判断和操作；状态或并发问题记录事件顺序、状态转换与事务或约束。非代码结论按适用层记录资源或只读命令、身份、时间及相关输出。每种形态均记录控制、影响、反证和未验证条件；代码位置使用当前 ref 的 `file:line`。跨层结论分别列出各层的证据等级、来源和未验证条件。
 

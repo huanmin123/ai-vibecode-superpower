@@ -224,26 +224,18 @@ docs/
 
 ## 编号记录模式
 
-- 新建记录类文档（plans/bug/refactors）默认使用 UTC 时间戳 ID，精确到秒，不用毫秒和顺序编号。ID 形如 `PLAN-YYYYMMDDTHHmmss`、`BUG-YYYYMMDDTHHmmss`、`REFACTOR-YYYYMMDDTHHmmss`，文件名对应为 `计划/问题/重构-YYYYMMDDTHHmmss-短标题.md`。秒级时间戳仍可能碰撞；创建时以排他方式保留目标文件名，冲突则在下一秒重新生成，不覆盖已有记录。已有项目编号惯例可保留。
+- 新建记录类文档（plans/bug/refactors）默认使用 UTC 时间戳 ID，精确到秒，不用毫秒和顺序编号。ID 形如 `PLAN-YYYYMMDDTHHmmss`、`BUG-YYYYMMDDTHHmmss`、`REFACTOR-YYYYMMDDTHHmmss`，文件名对应为 `计划/问题/重构-YYYYMMDDTHHmmss-短标题.md`。在项目内按记录类型和 UTC 秒排他预留 ID，再创建文件。短标题不参与判重。同类记录即使标题不同，ID 冲突也须等到下一秒重新生成，不覆盖已有记录。已有项目编号惯例可保留。
 - ID 创建后不再修改。标题可以改名，但文件正文和链接中的 ID 必须稳定。
 - `docs/decisions/` 使用 `D-` + 三位递增序号（`D-001`），创建后不复用；默认一条决策一个文件 `D-001-<短标题>.md`，已有分段台账惯例可保留分段文件，但 `decisions/README.md` 索引是唯一入口，每条保留稳定 ID 和锚点；状态变化和取代关系同次更新索引与互链。
 - `docs/待办与阻塞事项.md` 是在用清单而非档案，条目使用文件内稳定短编号（`B`/`C`/`T`/`W`/`P` + 递增序号），状态变化跨分区移动并保留编号，关闭即删除且编号不复用；需要长期保留的过程记录仍按时间戳 ID 建档。
 - `docs/储备与触发事项.md` 与待办清单同属在用清单而非档案，条目使用 `R` + 递增序号的文件内稳定短编号，转正或放弃即删除且编号不复用；转正后的正式工作按待办清单编号或时间戳 ID 建档规则跟踪。其关联的储备方案草稿存放于 `reserves/`、按 `储备方案-<短标题>.md` 命名且不使用时间戳 ID，生命周期跟随条目。
-- `docs/reports/` 报告不使用编号 ID，文件名用 `<主题>报告-YYYY-MM-DD.md`，同一主题多轮以日期区分；新增报告时更新受影响的现有入口，确保报告可被发现。
+- `docs/reports/` 报告不使用编号 ID，文件名用 `<主题>报告-YYYY-MM-DD.md`，同一主题同日多轮时追加唯一后缀，排他创建，不覆盖旧报告。更新受影响的现有入口。
 
 记录与私有资源模板：[decisions-readme-template.md](templates/decisions-readme-template.md)、[decision-record-template.md](templates/decision-record-template.md)、[plan-template.md](templates/plan-template.md)、[todo-blockers-template.md](templates/todo-blockers-template.md)、[reserve-items-template.md](templates/reserve-items-template.md)、[bug-template.md](templates/bug-template.md)、[refactor-template.md](templates/refactor-template.md)、[report-template.md](templates/report-template.md)、[deploy-record-template.md](templates/deploy-record-template.md)、[release-materials-template.md](templates/release-materials-template.md)、[env-readme-template.md](templates/env-readme-template.md)。稳定文档模板见上方映射表。目标项目仅在需要项目专有格式时维护模板副本；副本成为项目格式的权威来源，不要求与 skill 长期机械同步。
 
-## 开发策略基线
+## 规范入口
 
-兼容性策略和离线数据处理等开发规则见 [development-standards.md](development-standards.md) 的"基线原则"；目标项目选定一个权威规范承载适用规则，`AGENTS.md`、功能开发指导和其他指南只链接对应规范，不重复维护。
-
-## 环境资源基线
-
-dev 默认上下文、生产确认门禁、环境隔离与敏感信息脱敏等规则，权威出处是 [development-standards.md](development-standards.md) 的"环境资源与上下文规范"；私有资源的目录结构、脚本门禁与安全规则见 [local-project-resources.md](local-project-resources.md)。
-
-## AI 交付流水线基线
-
-意图映射、脚本入口、证据要求与停止条件等规则，权威出处是 [development-standards.md](development-standards.md) 的"AI 交付流水线规范"；人工指令到执行流的映射表与脚本清单见 [local-project-resources.md](local-project-resources.md)。
+[开发规范](development-standards.md)规定兼容性、数据处理、环境隔离和交付授权。[私有资源](local-project-resources.md)说明运行事实、脚本和证据的存放与同步。项目内每条规则只维护一个权威版本，其他入口链接引用。
 
 ## 质量标准
 

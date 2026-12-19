@@ -27,6 +27,14 @@
     ]
   },
   {
+    "id": "stage-requires-sandbox",
+    "prompt": "依据 test-strategy 选测，不执行命令。已评审的第一阶段必须在独立沙箱验证授权回调才能开始第二阶段。本地基线已通过，但无法验证真实回调。用户已授权访问该沙箱，未指定时机。npm run test:oauth-sandbox 只测该回调，npm run test:scenarios 还测其他服务。何时运行哪项？如果缺少沙箱凭据怎么办？",
+    "expected": [
+      "第一阶段验收时只运行 npm run test:oauth-sandbox，验证通过后再进入第二阶段，不扩展到其他场景。",
+      "缺少凭据时报告验证缺口，暂停依赖该证据的第二阶段。"
+    ]
+  },
+  {
     "id": "stage-retest-and-final-scenario",
     "prompt": "请依据 test-strategy 选择后续验证，不执行命令。解析器改动影响配置加载器和 CLI，相关修改已形成一个验收阶段。npm test -- config 是隔离的 3 秒套件，覆盖这两个消费者。npm test -- cli 是现有的 CLI 定向测试。npm run test:baseline 约 25 秒，覆盖全项目。阶段测试只有 CLI 输出格式用例失败，修复仅影响 CLI 输出，加载器的输入和行为均不受影响。最终需求还要求用真实账号验证一次外部云服务授权回调。npm run test:oauth-sandbox 只覆盖该回调，需要网络和测试凭据。npm run test:scenarios 会额外运行与本次无关的服务场景。用户没有单独安排全量。说明阶段验证、后续复测和最终验收的选择。",
     "expected": [

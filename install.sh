@@ -1027,8 +1027,18 @@ select_model_variants() {
         done
         printf '%s\n' "$smv_label" >> "$render_dir/variant-labels.txt"
     done
-    if ! LC_ALL=C awk -F '\t' '
-        { key = $1 "\t" $3; if (seen[key]++) { printf "Duplicate model binding for key %s: %s\n", $1, $3 > "/dev/stderr"; exit 1 } }
+    if ! LC_ALL=C awk -F '\t' -v group_count="$smv_group_count" '
+        {
+            key = $1 "\t" $3
+            if (seen[key]++) { printf "Duplicate model binding for key %s: %s\n", $1, $3 > "/dev/stderr"; exit 1 }
+            if (group_count < 2) next
+            group = ($2 == "" ? "default" : $2)
+            split($3, parts, "/")
+            if (!(group in provider)) provider[group] = parts[1]
+            if (provider[group] "" != parts[1] "" && !warned[group]++) {
+                printf "Warning: Provider group \047%s\047 uses multiple providers. Grouped roles must use the session provider, so reviewers may be unavailable. Use one provider per group or install this group alone.\n", group > "/dev/stderr"
+            }
+        }
     ' "$render_dir/all-bindings.tsv"; then
         die "Duplicate model binding value in $rmb_file [$rmb_host]"
     fi
@@ -1739,10 +1749,10 @@ expand_model_variants
 render_preset
 role_count=$ROLE_COUNT_OUT
 
-required_sources="$presets_root $source_docs $source_system_docs $source_instructions $shared_skills"
-[ -n "$skill_assets_dir" ] && required_sources="$required_sources $skill_assets_dir"
-[ "$has_config" -eq 1 ] && required_sources="$required_sources $source_config $source_model_provider_settings"
-for source_path in $required_sources; do
+set -- "$presets_root" "$source_docs" "$source_system_docs" "$source_instructions" "$shared_skills"
+[ -n "$skill_assets_dir" ] && set -- "$@" "$skill_assets_dir"
+[ "$has_config" -eq 1 ] && set -- "$@" "$source_config" "$source_model_provider_settings"
+for source_path in "$@"; do
     [ -e "$source_path" ] || die "Missing source: $source_path"
 done
 for skill_spec in $skill_specs; do
@@ -1752,7 +1762,7 @@ for skill_spec in $skill_specs; do
 done
 [ -d "$source_docs/system" ] && die "$source_docs must not contain a system/ directory; shared system docs are composed by the installer."
 assert_path_chain "$script_dir" || die "Unsafe installer source path: $script_dir"
-for source_path in $required_sources; do
+for source_path in "$@"; do
     assert_no_symlink_tree "$source_path" || die "Source tree contains a symlink or unsafe entry: $source_path"
 done
 # 技能资产目录必须实际携带文件；空目录会让安装静默丢失客户端专属资产。
@@ -1772,7 +1782,8 @@ client_home=$home_parent/$(basename -- "$client_home")
 mkdir -p "$client_home"
 assert_path_chain "$client_home" || die "Unsafe $client_label home path: $client_home"
 
-assert_safe_toml_merge_input() {
+# 只规范合并器管理的表名和 provider 键，其余行原样传递。
+checked_toml_lines() {
     config_path=$1
     if ! awk '
         function trim(value) { sub(/^[[:space:]]*/, "", value); sub(/[[:space:]]*$/, "", value); return value }
@@ -1783,6 +1794,8 @@ assert_safe_toml_merge_input() {
                 character = substr(value, position, 1)
                 if (basic) { if (character == "\\") position++; else if (character == "\"") basic = 0; continue }
                 if (literal) { if (character == "\047") literal = 0; continue }
+                if (character == "#") break
+                if (substr(value, position, 3) ~ /^("""|\047\047\047)$/) return 0
                 if (character == "\"") basic = 1
                 else if (character == "\047") literal = 1
                 else if (character == "[") array_depth++
@@ -1856,8 +1869,10 @@ assert_safe_toml_merge_input() {
             }
             return 0
         }
-        function table_header(line, opening, position, character, basic, literal, suffix) {
+        function table_header(line, opening, position, character, basic, literal, suffix, start, part) {
             basic = 0; literal = 0
+            start = opening + 1; depth = 0
+            parts[1] = parts[2] = parts[3] = ""
             for (position = opening + 1; position <= length(line); position++) {
                 character = substr(line, position, 1)
                 if (basic) { if (character == "\\") position++; else if (character == "\"") basic = 0; continue }
@@ -1865,6 +1880,12 @@ assert_safe_toml_merge_input() {
                 if (character == "\"") { basic = 1; continue }
                 if (character == "\047") { literal = 1; continue }
                 if (character == "[") return 0
+                if (character == "." || character == "]") {
+                    part = trim(substr(line, start, position - start))
+                    parts[++depth] = safe_quoted_key(part) ? quoted_key_value : part
+                    if (depth == 2) provider_id = part
+                    start = position + 1
+                }
                 if (character == "]") {
                     if (opening == 2 && substr(line, position + 1, 1) != "]") return 0
                     suffix = substr(line, position + opening)
@@ -1875,21 +1896,44 @@ assert_safe_toml_merge_input() {
             }
             return 0
         }
+        function managed(section, key) {
+            return (section == "root" && key ~ /^(model|model_reasoning_effort|sandbox_mode|approval_policy|approvals_reviewer)$/) || (section == "agents" && key ~ /^(max_threads|max_depth)$/) || (section == "features" && key == "goals")
+        }
+        function provider_setting(key) { return key ~ /^(request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms)$/ }
         BEGIN { section = "root" }
         {
             line = trim($0)
-            if (line == "" || line ~ /^#/) next
-            if (line ~ /"""/ || line ~ /\047\047\047/) { fail("multiline strings are not supported"); next }
-            if (line ~ /^\[\[/) { if (!table_header(line, 2)) fail("ambiguous array table header"); section = "other"; next }
-            if (line ~ /^\[/) { if (!table_header(line, 1)) { fail("ambiguous table header"); next }; section = header; next }
+            if (line == "" || line ~ /^#/) { print; next }
+            if (line ~ /^\[/) {
+                opening = (line ~ /^\[\[/) ? 2 : 1
+                if (!table_header(line, opening)) { fail("ambiguous table header"); next }
+                single = depth == 1 && (parts[1] == "agents" || parts[1] == "features")
+                if (managed("root", parts[1]) || (single && opening == 2) ||
+                    (parts[1] != "root" && managed(parts[1], parts[2])) ||
+                    (parts[1] == "model_providers" && provider_setting(parts[3]))) {
+                    fail("table conflicts with a managed setting"); next
+                }
+                provider = opening == 1 && depth == 2 && parts[1] == "model_providers"
+                section = "other"
+                if (single || provider) {
+                    section = provider ? "model_providers." provider_id : parts[1]
+                    start = index($0, header)
+                    $0 = substr($0, 1, start-1) section substr($0, start+length(header))
+                }
+                print
+                next
+            }
             separator = assignment_separator(line)
             if (separator == 0) { fail("unrecognized line"); next }
             key = trim(substr(line, 1, separator - 1)); value = substr(line, separator + 1)
             if (!closed(value)) { fail("cross-line or unclosed value"); next }
             if (!safe_key(key)) { fail("unsupported key syntax"); next }
-            managed = (section == "root" && (key_identity == "model" || key_identity == "model_reasoning_effort" || key_identity == "sandbox_mode" || key_identity == "approval_policy" || key_identity == "approvals_reviewer")) || (section == "agents" && (key_identity == "max_threads" || key_identity == "max_depth")) || (section == "features" && key_identity == "goals")
-            if (managed && key != key_identity) { fail("quoted key aliases a managed key"); next }
-            if (managed && seen[section "/" key_identity]++) fail("repeated managed key")
+            if (section == "root" && (key_identity == "agents" || key_identity == "features")) { fail("key conflicts with a managed table"); next }
+            if (managed(section, key_identity) && key != key_identity) { fail("quoted key aliases a managed key"); next }
+            provider_key = provider && provider_setting(key_identity)
+            if ((managed(section, key_identity) || provider_key) && seen[section "/" key_identity]++) fail("repeated managed key")
+            if (provider_key && key != key_identity) print key_identity "=" value
+            else print
         }
         END { exit invalid ? 1 : 0 }
     ' "$config_path"; then
@@ -1910,8 +1954,7 @@ merge_managed_config() {
         function managed(section, key) {
             return (section == "root" && (key == "model" || key == "model_reasoning_effort" || key == "sandbox_mode" || key == "approval_policy" || key == "approvals_reviewer")) || (section == "agents" && (key == "max_threads" || key == "max_depth")) || (section == "features" && key == "goals")
         }
-        function table_name(line, position, character, basic, literal) {
-            sub(/^[[:space:]]*\[/, "", line)
+        function unquoted(line, delimiter, position, character, basic, literal) {
             basic = 0; literal = 0
             for (position = 1; position <= length(line); position++) {
                 character = substr(line, position, 1)
@@ -1919,9 +1962,19 @@ merge_managed_config() {
                 if (literal) { if (character == "\047") literal = 0; continue }
                 if (character == "\"") basic = 1
                 else if (character == "\047") literal = 1
-                else if (character == "]") { line = substr(line, 1, position - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); return line }
+                else if (character == delimiter) return position
             }
-            return ""
+            return 0
+        }
+        function table_name(line) {
+            sub(/^[[:space:]]*\[/, "", line)
+            line = substr(line, 1, unquoted(line, "]") - 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            return line
+        }
+        function comment(line, start) {
+            start = unquoted(line, "#")
+            return start ? " " substr(line, start) : ""
         }
         function flush_managed(section, key, position, count) {
             if (section == "root") { order[1]="model"; order[2]="model_reasoning_effort"; order[3]="sandbox_mode"; order[4]="approval_policy"; order[5]="approvals_reviewer"; count=5 }
@@ -1930,7 +1983,7 @@ merge_managed_config() {
             else return
             for (position=1; position<=count; position++) { key=order[position]; if (!seen[section SUBSEP key]) { print key " = " value[section SUBSEP key]; seen[section SUBSEP key]=1 } }
         }
-        function is_provider_section(section) { return section ~ /^model_providers\.("[^"]+"|\047[^\047]+\047|[A-Za-z0-9_-]+)$/ }
+        function is_provider_section(section) { return sub(/^model_providers\./, "", section) && !unquoted(section, ".") }
         function flush_provider(key, position) {
             if (!in_provider) return
             for (position=1; position<=4; position++) { key=provider_order[position]; if (!provider_seen[key]) { print key " = " provider_value[key]; provider_seen[key]=1 } }
@@ -1952,8 +2005,8 @@ merge_managed_config() {
                 header=table_name($0)
                 current=(header=="agents" || header=="features") ? header : "other"; in_provider=is_provider_section(header); if (in_provider) provider_found=1; for (provider_key in provider_seen) delete provider_seen[provider_key]; if (current=="agents" || current=="features") present[current]=1; print; next
             }
-            if (in_provider && $0 ~ /^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=/) { key=$0; sub(/^[[:space:]]*/,"",key); sub(/[[:space:]]*=.*/,"",key); if (key in provider_value && !provider_seen[key]) { print key " = " provider_value[key]; provider_seen[key]=1; next } }
-            if (index($0,"=")>0) { key=substr($0,1,index($0,"=")-1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",key); if (managed(current,key) && !seen[current SUBSEP key]) { print key " = " value[current SUBSEP key]; seen[current SUBSEP key]=1; next } }
+            if (in_provider && $0 ~ /^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=/) { key=$0; sub(/^[[:space:]]*/,"",key); sub(/[[:space:]]*=.*/,"",key); if (key in provider_value && !provider_seen[key]) { print key " = " provider_value[key] comment($0); provider_seen[key]=1; next } }
+            if (index($0,"=")>0) { key=substr($0,1,index($0,"=")-1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",key); if (managed(current,key) && !seen[current SUBSEP key]) { print key " = " value[current SUBSEP key] comment($0); seen[current SUBSEP key]=1; next } }
             print
         }
         END {
@@ -2140,17 +2193,6 @@ if [ -f "$skill_doc" ]; then
         mv -- "$skill_doc.rendered" "$skill_doc"
     fi
 fi
-if [ "$has_config" -eq 1 ]; then
-    config_input=$source_config
-    if path_exists "$client_home/config.toml"; then cp "$client_home/config.toml" "$stage_dir/existing-config.toml"; config_input=$stage_dir/existing-config.toml; fi
-    : > "$stage_dir/merged-config.toml"
-    assert_safe_toml_merge_input "$source_config"
-    assert_safe_toml_merge_input "$source_model_provider_settings"
-    assert_safe_toml_merge_input "$config_input"
-    merge_managed_config "$config_input" "$stage_dir/merged-config.toml"
-    mv "$stage_dir/merged-config.toml" "$stage_dir/config.toml"
-    assert_safe_toml_merge_input "$stage_dir/config.toml"
-fi
 if [ "$role_kind" = md ]; then
     assert_agent_structure "$stage_dir/agents" "$role_count"
 else
@@ -2166,6 +2208,18 @@ while IFS= read -r text_file || [ -n "$text_file" ]; do
     mv "$temporary_file" "$text_file"
 done < "$file_list"
 rm -f "$file_list"
+# 用户配置中的占位符属于原始值，不参与模板展开。
+if [ "$has_config" -eq 1 ]; then
+    checked_toml_lines "$source_config" > /dev/null
+    checked_toml_lines "$source_model_provider_settings" > /dev/null
+    config_input=$source_config
+    if path_exists "$client_home/config.toml"; then
+        config_input=$stage_dir/existing-config.toml
+        checked_toml_lines "$client_home/config.toml" > "$config_input"
+    fi
+    merge_managed_config "$config_input" "$stage_dir/config.toml"
+    checked_toml_lines "$stage_dir/config.toml" > /dev/null
+fi
 # 展开后不得残留任一宿主的 home 占位符或未解析 token，否则宿主会读到错误的文档路径。
 for guard_file in "$stage_dir/AGENTS.md" "$stage_dir"/skills/*/SKILL.md; do
     [ -f "$guard_file" ] || continue
@@ -2207,25 +2261,22 @@ while IFS="$(printf '\t')" read -r target_name target_path candidate_path target
     assert_target "$target_path" "$target_kind" || die "Unsafe install target: $target_path"
     if [ "$target_operation" = replace ]; then
         path_exists "$candidate_path" || die "Missing staged candidate: $candidate_path"
-        if path_exists "$target_path"; then
-            [ -n "$backup_dir" ] || die "Existing target has no backup directory: $target_path"
-            backup_path=$backup_dir/$target_name
-            mkdir -p -- "$(dirname -- "$backup_path")"
-            mv -- "$target_path" "$backup_path"
-            mark_state backed-up "$target_name"
-        fi
+    elif [ "$target_operation" != backup-remove ]; then
+        die "Unknown install operation: $target_operation"
+    fi
+    if path_exists "$target_path"; then
+        [ -n "$backup_dir" ] || die "Existing target has no backup directory: $target_path"
+        backup_path=$backup_dir/$target_name
+        mkdir -p -- "$(dirname -- "$backup_path")"
+        # 先登记，再移动。回滚时同时检查标记和本次备份实物。
+        mark_state backed-up "$target_name"
+        mv -- "$target_path" "$backup_path"
+    fi
+    if [ "$target_operation" = replace ]; then
         mark_state install-started "$target_name"
         assert_path_chain "$target_path" || die "Unsafe install destination: $target_path"
         mkdir -p -- "$(dirname -- "$target_path")"
         mv -- "$candidate_path" "$target_path"
-    elif [ "$target_operation" = backup-remove ]; then
-        if path_exists "$target_path"; then
-            [ -n "$backup_dir" ] || die "Existing target has no backup directory: $target_path"
-            backup_path=$backup_dir/$target_name
-            mkdir -p -- "$(dirname -- "$backup_path")"
-            mv -- "$target_path" "$backup_path"
-            mark_state backed-up "$target_name"
-        fi
     fi
 done < "$manifest"
 if [ "$role_kind" = md ]; then

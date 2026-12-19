@@ -8,7 +8,7 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 const planner = path.join(repository, 'shared', 'skills', 'project-doc-planner');
 
 async function read(relativePath) {
-  return readFile(path.join(planner, relativePath), 'utf8');
+  return (await readFile(path.join(planner, relativePath), 'utf8')).replaceAll('\r\n', '\n');
 }
 
 // Match related requirements in one paragraph or list item, regardless of numbering or wrapping.
@@ -27,7 +27,9 @@ test('project doc planner defines the SDD layer boundaries', async () => {
   assert.match(skill, /计划不得越权成为需求来源/);
   assert.match(skill, /waiver 只接受执行风险/);
   assert.match(skill, /API、schema、权限、UI、错误语义/);
-  assert.match(skill, /定性与定量的职责分工/);
+  assertGuidance(skill, /需求.*设计.*spec/, /可观察/, /量化/, /feature-design-template\.md#定量约束字段说明/);
+  assertGuidance(skill, /计划.*plan/, /范围/, /验证/, /取证/);
+  assertGuidance(skill, /报告.*report/, /观察/, /测量/, /对照契约/, /未验证/);
   assert.match(skill, /需求\/设计（spec）.*计划（plan）.*报告（report）/s);
   assert.match(skill, /排除 hash 字段本身|hash 字段本身/);
   assert.match(skill, /document-cleanup-guide\.md/);
@@ -42,6 +44,7 @@ test('design and plan templates expose stable baselines and quantitative evidenc
   assert.match(design, /单位/);
   assert.match(design, /目标|阈值/);
   assert.match(design, /定量判定（如适用）/);
+  assertGuidance(design, /定量 AC\/NFR/, /统计范围/, /阈值/, /基线或对照/, /测量/, /条件/, /方法/);
   assert.match(design, /运算符.*阈值\/目标.*基线\/对照.*条件和测量方法/);
   assert.match(design, /MUST|SHOULD|OUT-OF-SCOPE/);
   assert.match(design, /revision|hash|基线/i);
@@ -87,6 +90,8 @@ test('document cleanup guidance is part of the planner contract', async () => {
   const cleanup = await read('references/document-cleanup-guide.md');
   assert.match(architecture, /document-cleanup-guide\.md/);
   assert.match(architecture, /生命周期|清理|归档/);
+  assertGuidance(architecture, /记录类型和 UTC 秒/, /排他预留 ID/, /短标题不参与判重/, /冲突.*下一秒/);
+  assertGuidance(cleanup, /待办与阻塞事项/, /长期保留的证据.*移除条目前转入.*档案/);
   assert.match(cleanup, /保留|合并|归档|废弃|删除/);
   assert.match(cleanup, /引用|基线|证据|可恢复/);
   assert.match(cleanup, /预检|执行步骤|审计/);
@@ -97,6 +102,27 @@ test('document cleanup guidance is part of the planner contract', async () => {
   assert.match(guidance, /无法确认影响、授权或恢复能力时.*先解决未知项/);
   assert.match(guidance, /暂存、未暂存和未跟踪的内容均可恢复/);
   assert.match(cleanup, /迁移链接.*改名原因.*新路径.*验证结果/);
+});
+
+test('archived issues and same-day reports keep prior evidence addressable', async () => {
+  const bug = await read('references/templates/bug-template.md');
+  const cleanup = await read('references/document-cleanup-guide.md');
+  const report = await read('references/templates/report-template.md');
+  const architecture = await read('references/doc-architecture.md');
+  assertGuidance(bug, /同根因复发/, /未归档.*追加/, /已归档.*只读.*新建.*回链/);
+  assertGuidance(cleanup, /已归档.*只读/, /问题复发.*另建.*回链/);
+  assertGuidance(architecture, /同一主题同日/, /唯一后缀/, /排他创建/, /不覆盖/);
+  assertGuidance(report, /doc-architecture\.md#编号记录模式/, /同日.*不覆盖/);
+});
+
+test('private environment changes and production access stay scoped', async () => {
+  const resources = await read('references/local-project-resources.md');
+  const template = await read('references/templates/env-readme-template.md');
+  assertGuidance(resources, /生产拓扑/, /数据库.*namespace/, /私有事实.*只更新.*私有资源/);
+  assertGuidance(resources, /通用规则或模板/, /才更新公开文档/);
+  for (const text of [resources, template]) {
+    assertGuidance(text, /dev\/test/, /生产库/, /生产密钥/, /prod.*授权范围/);
+  }
 });
 
 test('directory entry pages are created only when they have a purpose', async () => {
@@ -153,6 +179,7 @@ test('local private layer boundary is part of the planner contract', async () =>
   assert.match(resources, /`\.local\/` 私有层布局/);
   assert.match(resources, /\/\.local\/`/);
   assert.match(resources, /私密交付物/);
+  assertGuidance(resources, /旧数据保留/, /保留在线迁移义务/, /没有既有契约且任务要求迁移.*离线/);
   assert.match(resources, /`<env>\/logs\/`|releases\/<版本>\//);
 });
 
@@ -384,8 +411,8 @@ test('decision extraction keeps specs, plans, reports and records on one boundar
 
   assert.match(report, /决策记录：/);
   assert.match(report, /符合记录边界/);
-  assert.match(report, /必须已在权威契约或决策记录落位/);
-  assert.match(report, /未启用时回写 spec\/architecture/);
+  assertGuidance(report, /长期规则/, /回写[^。]*设计/, /符合记录边界[^。]*补[^。]*决策/);
+  assert.doesNotMatch(report, /权威契约或决策记录落位/);
 
   assert.match(bug, /关联决策：D-xxx/);
   assert.match(bug, /修复确立符合记录边界的判断/);

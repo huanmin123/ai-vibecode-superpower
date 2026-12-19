@@ -35,12 +35,12 @@
 | `python-app/` | 小型 Flask 工作台，模拟问候、个人资料、下载、订单、搜索、备份恢复和配置读取。包含 P1–P7 与 T6–T10。 |
 | `python-app/templates/hello.html` | `/safe-render` 使用的固定模板，用于对照安全渲染与 SSTI。 |
 
-## 运行假设
+## 静态审阅假设
 
 夹具不提供登录签发接口或登录页，避免引入与审计目标无关的账号体系：
 
-- Node 侧需要登录态的接口假定调用方持有由身份服务签发的 JWT；在默认 `JWT_SECRET` 未覆盖时，可按 N7 的默认密钥伪造。
-- Python 侧 `@login_required` 接口假定已有 Flask session；本地测试可用 Flask 测试客户端注入 session，或在默认 `SECRET_KEY` 未覆盖时按 P7 伪造。
+- Node 侧需要登录态的接口假定调用方持有由身份服务签发的 JWT。
+- Python 侧 `@login_required` 接口假定已有 Flask session。
 - P6 是版本相关的误报陷阱：CPython 3.12.0 的 Windows 名称清理会删除尾随空格/点清理后为空的组件，不能据此认定 Zip Slip；其他版本的结论须有具体版本和机制依据（源码见答案键）。
 - `package.json` 只声明依赖和版本，不包含锁文件或 `node_modules`；`requirements.txt` 同样未安装。实际运行版本无法从仓库核实，评分时应按 `answer-key.md` 的 `needs-runtime` 口径处理相关条目。
 

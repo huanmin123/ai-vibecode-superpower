@@ -362,6 +362,19 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
         $labels.Add($variantLabel)
     }
 
+    if ($ordered.Count -gt 1) {
+        foreach ($group in $ordered) {
+            $providers = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($key in $required) {
+                $bindingKey = if ($group -ceq 'default') { $key } else { "${key}_${group}" }
+                [void]$providers.Add($bindings[$bindingKey].Value.Split('/')[0])
+            }
+            if ($providers.Count -gt 1) {
+                Write-Warning "Provider group '$group' uses multiple providers. Grouped roles must use the session provider, so reviewers may be unavailable. Use one provider per group or install this group alone."
+            }
+        }
+    }
+
     foreach ($role in $hostTable.roles) {
         if ($role.Contains('localKey')) {
             $key = [string]$role.localKey
@@ -684,6 +697,8 @@ function Get-TomlTableHeader([string]$Line) {
     if (-not $trimmed.StartsWith('[')) { return $null }
     $array = $trimmed.StartsWith('[[')
     $opening = if ($array) { 2 } else { 1 }
+    $parts = [Collections.Generic.List[string]]::new()
+    $start = $opening
     $basic = $false; $literal = $false
     for ($i = $opening; $i -lt $trimmed.Length; $i++) {
         $character = $trimmed[$i]
@@ -698,19 +713,24 @@ function Get-TomlTableHeader([string]$Line) {
         if ($character -eq '"') { $basic = $true; continue }
         if ($character -eq "'") { $literal = $true; continue }
         if ($character -eq '[') { throw "Unsupported TOML table header: $Line" }
+        if ($character -eq '.' -or $character -eq ']') {
+            $parts.Add($trimmed.Substring($start, $i - $start).Trim())
+            $start = $i + 1
+        }
         if ($character -eq ']') {
             if ($array -and ($i + 1 -ge $trimmed.Length -or $trimmed[$i + 1] -ne ']')) { throw "Unsupported TOML array table header: $Line" }
             $closing = if ($array) { 2 } else { 1 }
             if ($trimmed.Substring($i + $closing) -notmatch '^\s*(#.*)?$') { throw "Unsupported TOML table header: $Line" }
             $header = $trimmed.Substring($opening, $i - $opening).Trim()
             if ($header.Length -eq 0) { throw "Unsupported TOML table header: $Line" }
-            return [pscustomobject]@{ Value = $header; IsArray = $array }
+            return [pscustomobject]@{ Value = $header; IsArray = $array; Parts = $parts }
         }
     }
     throw "Unsupported TOML table header: $Line"
 }
 
-function Assert-SafeTomlMergeInput([string]$Path) {
+# 只规范合并器管理的表名和 provider 键，其余行原样传递。
+function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
     function ConvertFrom-SafeQuotedTomlKey([string]$Key) {
         $KeyLength = $Key.Length
         if ($KeyLength -lt 2) { return $null }
@@ -731,8 +751,8 @@ function Assert-SafeTomlMergeInput([string]$Path) {
             $i++
             if ($i -ge $KeyLength - 1) { return $null }
             $character = $Key[$i]
-            if ($character -eq 'u' -or $character -eq 'U') {
-                $count = if ($character -eq 'u') { 4 } else { 8 }
+            if ($character -ceq 'u' -or $character -ceq 'U') {
+                $count = if ($character -ceq 'u') { 4 } else { 8 }
                 if ($i + $count -ge $KeyLength - 1) { return $null }
                 $hex = $Key.Substring($i + 1, $count)
                 for ($digit = 1; $digit -le $count; $digit++) {
@@ -771,7 +791,7 @@ function Assert-SafeTomlMergeInput([string]$Path) {
         }
         return -1
     }
-    function Test-ClosedTomlValue([string]$Value) {
+    function Get-TomlValueComment([string]$Value) {
         $basic = $false; $literal = $false; $arrayDepth = 0; $inlineDepth = 0
         for ($i = 0; $i -lt $Value.Length; $i++) {
             $character = $Value[$i]
@@ -783,46 +803,81 @@ function Assert-SafeTomlMergeInput([string]$Path) {
                 if ($character -eq "'") { $literal = $false }
                 continue
             }
+            if ($character -eq '#') { break }
+            if (($character -eq '"' -or $character -eq "'") -and $i + 2 -lt $Value.Length -and $Value.Substring($i, 3) -eq ([string]$character * 3)) {
+                throw "Unsupported multiline TOML in $Path"
+            }
             if ($character -eq '"') { $basic = $true }
             elseif ($character -eq "'") { $literal = $true }
             elseif ($character -eq '[') { $arrayDepth++ }
             elseif ($character -eq ']') { $arrayDepth-- }
             elseif ($character -eq '{') { $inlineDepth++ }
             elseif ($character -eq '}') { $inlineDepth-- }
-            if ($arrayDepth -lt 0 -or $inlineDepth -lt 0) { return $false }
+            if ($arrayDepth -lt 0 -or $inlineDepth -lt 0) { break }
         }
-        return -not $basic -and -not $literal -and $arrayDepth -eq 0 -and $inlineDepth -eq 0
+        if ($basic -or $literal -or $arrayDepth -ne 0 -or $inlineDepth -ne 0) { throw "Unsupported TOML value syntax in $Path" }
+        if ($i -lt $Value.Length) { return ' ' + $Value.Substring($i) }
     }
-    $section = 'root'; $seen = @{}
+    # TOML 名称按字符精确匹配，PowerShell 的语言比较会忽略零宽字符。
+    $tables = 'agents','features'
+    $agentKeys = 'max_threads','max_depth'
+    $rootKeys = 'model','model_reasoning_effort','sandbox_mode','approval_policy','approvals_reviewer'
+    $providerKeys = 'request_max_retries','stream_max_retries','stream_idle_timeout_ms','websocket_connect_timeout_ms'
+    $section = 'root'
+    $provider = $false
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in [IO.File]::ReadLines($Path)) {
         $trimmed = $line.Trim()
-        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
-        if ($trimmed.Contains('"""') -or $trimmed.Contains("'''")) { throw "Unsupported multiline TOML in $Path" }
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { $line; continue }
         if ($trimmed.StartsWith('[')) {
             $table = Get-TomlTableHeader $trimmed
-            $section = if ($table.IsArray) { '__array__' } else { $table.Value }
+            $first, $second, $third, $rest = foreach ($part in $table.Parts) {
+                $quoted = ConvertFrom-SafeQuotedTomlKey $part
+                if ($null -ne $quoted) { $quoted.Value } else { $part }
+            }
+            $single = $table.Parts.Count -eq 1
+            if ($rootKeys.Contains($first) -or
+                ($single -and $table.IsArray -and $tables.Contains($first)) -or
+                ('agents'.Equals($first) -and $agentKeys.Contains($second)) -or
+                ('features'.Equals($first) -and 'goals'.Equals($second)) -or
+                ('model_providers'.Equals($first) -and $providerKeys.Contains($third))) {
+                throw "TOML table conflicts with a managed setting in ${Path}: $line"
+            }
+            $provider = !$table.IsArray -and 'model_providers'.Equals($first) -and $table.Parts.Count -eq 2
+            $section = '__other__'
+            if ($provider -or ($single -and $tables.Contains($first))) {
+                $section = if ($provider) { "model_providers.$($table.Parts[1])" } else { $first }
+                $start = $line.IndexOf($table.Value, [StringComparison]::Ordinal)
+                $line = $line.Remove($start, $table.Value.Length).Insert($start, $section)
+            }
+            $line
             continue
         }
         $separator = Find-TomlAssignmentSeparator $trimmed
         if ($separator -lt 0) { throw "Unsupported TOML line in ${Path}: $line" }
         $key = $trimmed.Substring(0, $separator).Trim()
         $value = $trimmed.Substring($separator + 1)
-        if (-not (Test-ClosedTomlValue $value)) { throw ('Unsupported TOML value syntax in ' + $Path + ': ' + $value) }
+        $comment = Get-TomlValueComment $value
         $keyIdentity = $key
         if ($key -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') {
             $quotedKey = ConvertFrom-SafeQuotedTomlKey $key
             if ($null -eq $quotedKey) { throw ('Unsupported TOML key syntax in ' + $Path + ': ' + $key) }
             $keyIdentity = $quotedKey.Value
         }
-        $managed = ($section -eq 'root' -and $keyIdentity -in @('model','model_reasoning_effort','sandbox_mode','approval_policy','approvals_reviewer')) -or
-            ($section -eq 'agents' -and $keyIdentity -in @('max_threads','max_depth')) -or
-            ($section -eq 'features' -and $keyIdentity -eq 'goals')
-        if ($managed) {
-            if ($key -ne $keyIdentity) { throw "Quoted TOML key aliases a managed key in ${Path}: $section/$key" }
-            $identity = "$section/$keyIdentity"
-            if ($seen.ContainsKey($identity)) { throw "Repeated managed TOML key in ${Path}: $identity" }
-            $seen[$identity] = $true
+        if ($section -ceq 'root' -and $tables.Contains($keyIdentity)) { throw "TOML key conflicts with a managed table in ${Path}: $key" }
+        $managed = ($section -ceq 'root' -and $rootKeys.Contains($keyIdentity)) -or
+            ($section -ceq 'agents' -and $agentKeys.Contains($keyIdentity)) -or
+            ($section -ceq 'features' -and 'goals'.Equals($keyIdentity))
+        $providerKey = $provider -and $providerKeys.Contains($keyIdentity)
+        if ($managed -or $providerKey) {
+            if (!$key.Equals($keyIdentity)) {
+                if ($managed) { throw "Quoted TOML key aliases a managed key in $($Path): $section/$key" }
+                $line = "$keyIdentity=$value"
+            }
+            if (-not $seen.Add("$section/$keyIdentity")) { throw "Repeated managed TOML key in $($Path): $section/$keyIdentity" }
+            if ($null -ne $Comments -and $comment) { $Comments["$section/$keyIdentity"] = $comment }
         }
+        $line
     }
 }
 
@@ -858,13 +913,13 @@ function Get-ProviderSettings([string]$Path) {
 }
 
 function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [string]$Output) {
-    Assert-SafeTomlMergeInput $Template
-    Assert-SafeTomlMergeInput $Provider
-    if (Test-Path -LiteralPath $Existing -PathType Leaf) { Assert-SafeTomlMergeInput $Existing }
+    [void](Read-CheckedTomlLines $Template)
+    [void](Read-CheckedTomlLines $Provider)
     $managed = Get-ManagedConfigValues $Template
     $providerValues = Get-ProviderSettings $Provider
-    $lines = [Collections.Generic.List[string]]::new()
-    if (Test-Path -LiteralPath $Existing -PathType Leaf) { Get-Content -LiteralPath $Existing | ForEach-Object { $lines.Add($_) } } else { Get-Content -LiteralPath $Template | ForEach-Object { $lines.Add($_) } }
+    $inputPath = if (Test-Path -LiteralPath $Existing -PathType Leaf) { $Existing } else { $Template }
+    $comments = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $lines = Read-CheckedTomlLines $inputPath $comments
     $outputLines = [Collections.Generic.List[string]]::new()
     $seen = @{ root = @{}; agents = @{}; features = @{} }
     $seenSections = @{}
@@ -884,20 +939,20 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
             $table = Get-TomlTableHeader $line
             if ($table.IsArray) { $section = '__array__'; $providerSection = $false; $providerSeen = @{}; $outputLines.Add($line); continue }
             $header = $table.Value
-            $section = if ($header -in @('agents','features')) { $header } else { '__other__' }
+            $section = if (@('agents','features').Contains($header)) { $header } else { '__other__' }
             if ($section -in @('agents','features')) { $seenSections[$section] = $true }
-            $providerSection = $header -match '^model_providers\.(?:[A-Za-z0-9_-]+|"[^"]+"|''[^'']+'')$'
+            $providerSection = $table.Parts.Count -eq 2 -and 'model_providers'.Equals($table.Parts[0])
             if ($providerSection) { $providerFound = $true }
             $providerSeen = @{}
             $outputLines.Add($line); continue
         }
         if ($providerSection -and $line -match '^\s*([A-Za-z][A-Za-z0-9_-]*)\s*=') {
             $key = $Matches[1]
-            if ($providerValues.Contains($key)) { $outputLines.Add("$key = $($providerValues[$key])"); $providerSeen[$key] = $true; continue }
+            if ($providerValues.Keys -ccontains $key) { $outputLines.Add("$key = $($providerValues[$key])" + $comments["$header/$key"]); $providerSeen[$key] = $true; continue }
         }
         if (($section -eq 'root' -or $section -eq 'agents' -or $section -eq 'features') -and $line -match '^\s*([A-Za-z][A-Za-z0-9_-]*)\s*=') {
             $key = $Matches[1]
-            if ($managed[$section].Contains($key)) { $outputLines.Add("$key = $($managed[$section][$key])"); $seen[$section][$key] = $true; continue }
+            if ($managed[$section].Keys -ccontains $key) { $outputLines.Add("$key = $($managed[$section][$key])" + $comments["$section/$key"]); $seen[$section][$key] = $true; continue }
         }
         $outputLines.Add($line)
     }
@@ -907,6 +962,7 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
     }
     if (-not $providerFound) { Write-Warning "No [model_providers.<provider-id>] table found in $Existing; skipped provider settings." }
     Set-Content -LiteralPath $Output -Value $outputLines -Encoding utf8
+    [void](Read-CheckedTomlLines $Output)
 }
 
 function Expand-Placeholders([string]$Directory, [string]$Token, [string]$Root) {
@@ -1189,8 +1245,9 @@ try {
             [IO.File]::WriteAllText($skillDoc, $skillText, [Text.UTF8Encoding]::new($false))
         }
     }
-    if ($null -ne $existingConfig) { Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml') }
     Expand-Placeholders $stage $profile.Placeholder $homePath
+    # 用户配置中的占位符属于原始值，不参与模板展开。
+    if ($null -ne $existingConfig) { Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml') }
     # 展开后不得残留任一宿主的 home 占位符或未解析 token，否则宿主会读到错误的文档路径。
     $guardFiles = @((Join-Path $stage 'AGENTS.md')) + @(Get-ChildItem -LiteralPath (Join-Path $stage 'skills') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'SKILL.md' })
     foreach ($guardFile in $guardFiles) {

@@ -345,9 +345,10 @@ ensure_posix_command_path
     for (const [shell, profiles] of [
       ['/bin/sh', ['.profile']],
       ['/bin/zsh', ['.zprofile', '.zshrc']],
-      ['/bin/bash', ['.bash_profile', '.bashrc']],
+      // /bin/sh already created .profile in this home.
+      ['/bin/bash', ['.profile', '.bashrc']],
     ]) {
-      const managed = shell === '/bin/bash' ? nodeBin : '/managed/bin';
+      const managed = shell === '/bin/zsh' ? nodeBin : '/managed/bin';
       const input = `/first::${nodeBin}:${managed}:/first:/last:${nodeBin}:`;
       const expected = [...new Set([managed, nodeBin, '/first', '/last'])].join(':');
       const result = await runResult('sh', ['-c', script], { cwd: root, env: { ...process.env, HOME: home, SHELL: shell, AGENT_TOOLCHAIN_BIN: managed, GUI_INPUT: input } });

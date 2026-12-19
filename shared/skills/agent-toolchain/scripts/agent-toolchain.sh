@@ -56,6 +56,10 @@ parse_args() {
         ;;
     esac
   done
+  case "$ACTION" in
+    bootstrap|upgrade) ;;
+    *) [ "$DRY_RUN" -eq 0 ] && [ "$APPLY" -eq 0 ] || die "--dry-run 和 --apply 仅适用于 bootstrap 或 upgrade" ;;
+  esac
   [ "$QUICK" -eq 0 ] || [ "$ACTION" = doctor ] || die "--quick 仅适用于 doctor"
   if [ -n "$CLIENT" ]; then
     case "$CLIENT" in
@@ -134,58 +138,121 @@ append_project_text() {
   printf '%s\n' "$content" >> "$path"
 }
 
-toml_table_body() {
-  file=$1
-  header=$2
-  awk -v header="$header" '
-    $0 == header {
-      found += 1
-      if (found > 1) { conflict = 1; exit }
-      active = 1
+# 只识别受管表的键路径，原配置中的引号、注释和无关表保持原样。
+codegraph_toml_state() {
+  awk '
+    # 仅在字符串和数组之外识别表头，忽略注释和字符串内的括号。
+    function scan_line(line,    inside, delim, i, c) {
+      inside = (multiline != "")
+      if (line !~ /"""|\047\047\047|[][]/) return inside
+      delim = multiline
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (delim == "") {
+          if (c == "#") break
+          if (c == "[") depth++
+          if (c == "]") depth--
+          if (c != "\"" && c != "\047") continue
+          delim = c
+          if (substr(line, i, 3) == c c c) { delim = c c c; i += 2 }
+        } else if (substr(delim, 1, 1) == "\"" && c == "\\") {
+          i++
+        } else if (substr(line, i, length(delim)) == delim) {
+          if (length(delim) == 3) while (substr(line, i + 1, 1) == c) i++
+          delim = ""
+        }
+      }
+      multiline = (length(delim) == 3 ? delim : "")
+      return inside || multiline != ""
+    }
+    function take_key(    token, decoded, hex, high, low) {
+      if (!match(rest, /^([A-Za-z0-9_-]+|\047[^\047]*\047|"([^"\\]|\\.)*")/)) return ""
+      token = substr(rest, 1, RLENGTH)
+      rest = substr(rest, RLENGTH + 1)
+      sub(/^[ \t]*/, "", rest)
+      if (substr(token, 1, 1) == "\047") return substr(token, 2, length(token)-2)
+      if (substr(token, 1, 1) != "\"") return token
+      # 目标键仅含 ASCII。双引号键可用 Unicode 转义表示同一字符。
+      token = substr(token, 2, length(token)-2)
+      if (token ~ /\\\\/) return ""
+      while (match(token, /\\(u00|U000000)[0-7][[:xdigit:]]/)) {
+        hex = tolower(substr(token, RSTART + RLENGTH - 2, 2))
+        high = substr(hex, 1, 1) + 0
+        low = index("0123456789abcdef", substr(hex, 2, 1)) - 1
+        decoded = decoded substr(token, 1, RSTART - 1) sprintf("%c", high * 16 + low)
+        token = substr(token, RSTART + RLENGTH)
+      }
+      return decoded token
+    }
+    { sub(/\r$/, ""); inside_array = (depth > 0) }
+    # 已由内联表或点号键定义的目标不能再通过追加表来合并。
+    !inside_array && !multiline && (!in_table || active == "servers") && /=/ {
+      rest = $0
+      sub(/^[ \t]*/, "", rest)
+      key = take_key()
+      if (!in_table && key == "mcp_servers") {
+        if (rest ~ /^=/) invalid = 1
+        if (sub(/^\.[ \t]*/, "", rest) && take_key() == "codegraph" && rest ~ /^[.=]/) invalid = 1
+      }
+      if (active == "servers" && key == "codegraph" && rest ~ /^[.=]/) invalid = 1
+    }
+    scan_line($0) {
+      if (reading_args) invalid = 1
       next
     }
-    active && /^\[/ { active = 0 }
-    active { print }
-    END {
-      if (conflict) exit 2
-      if (found != 1) exit 1
-    }
-  ' "$file"
-}
-
-agents_heading_candidate() {
-  file=$1
-  title=$2
-  awk -v title="$title" '
-    function normalize_title(value) {
-      gsub(/[ \t]+/, " ", value)
-      sub(/^ /, "", value)
-      sub(/ $/, "", value)
-      return tolower(value)
-    }
-    function is_atx_h2(value) { return value ~ "^[ ]?[ ]?[ ]?##[ \t]+" }
-    function atx_title(value) {
-      sub(/^[ ]?[ ]?[ ]?##[ \t]+/, "", value)
-      sub(/[ \t]+#+[ \t]*$/, "", value)
-      return normalize_title(value)
-    }
-    function is_setext_underline(value) { return value ~ "^[ ]?[ ]?[ ]?-+[ \t]*$" }
-    { if (NR == 1) sub(/^\xef\xbb\xbf/, ""); sub(/\r$/, ""); lines[NR] = $0 }
-    END {
-      candidate = normalize_title(title)
-      for (line_no = 1; line_no <= NR; line_no += 1) {
-        if (is_atx_h2(lines[line_no]) && atx_title(lines[line_no]) == candidate) { found = 1; break }
-        if (line_no < NR && normalize_title(lines[line_no]) == candidate && is_setext_underline(lines[line_no + 1])) { found = 1; break }
+    !inside_array && /^[ \t]*\[/ {
+      in_table = 1
+      active = ""
+      rest = $0
+      sub(/^[ \t]*\[\[?[ \t]*/, "", rest)
+      if (take_key() != "mcp_servers") next
+      if (rest ~ /^\]/) {
+        if ($0 ~ /^[ \t]*\[\[/) invalid = 1
+        active = "servers"
+        next
       }
-      exit (found ? 0 : 1)
+      if (!sub(/^\.[ \t]*/, "", rest) || take_key() != "codegraph") next
+      found = 1
+      if ($0 ~ /^[ \t]*\[\[/) invalid = 1
+      if (rest ~ /^\][ \t]*(#.*)?$/) active = "main"
+      else if (sub(/^\.[ \t]*/, "", rest)) {
+        if (take_key() != "env") next
+        if (rest ~ /^\][ \t]*(#.*)?$/) active = "env"
+        else if (rest !~ /^\./) invalid = 1
+      } else invalid = 1
+      if (active && ++count[active] > 1) invalid = 1
+      next
     }
-  ' "$file"
+    active == "main" || active == "env" { sub(/#.*/, "") }
+    active == "main" {
+      if (/^[ \t]*command[ \t]*=[ \t]*("codegraph"|\047codegraph\047)[ \t]*$/) command = 1
+      if (/^[ \t]*(args|"args"|\047args\047)[ \t]*=/) {
+        if (reading_args || args) invalid = 1
+        reading_args = 1
+        sub(/^[^=]*=/, "")
+      }
+      if (reading_args) {
+        args = args " " $0
+        if (index($0, "]")) reading_args = 0
+      }
+    }
+    active == "env" {
+      if (/^CODEGRAPH_TELEMETRY[ \t]*=[ \t]*"0"[ \t]*$/) telemetry = 1
+      if (/^CODEGRAPH_NO_UPDATE_CHECK[ \t]*=[ \t]*"1"[ \t]*$/) updates = 1
+      if (/^DO_NOT_TRACK[ \t]*=[ \t]*"1"[ \t]*$/) tracking = 1
+    }
+    END {
+      if (invalid || multiline != "" || depth != 0) exit 1
+      if (!found) print "missing"
+      else if (!command || !telemetry || !updates || !tracking) exit 1
+      else if (args !~ /^[ \t]*\[[ \t]*("serve"|\047serve\047)[ \t]*,[ \t]*("--mcp"|\047--mcp\047)[ \t]*,?[ \t]*\][ \t]*$/) exit 1
+      else print "ready"
+    }
+  ' "$1"
 }
 
-managed_agents_section() {
-  file=$1
-  heading=$2
-  awk -v heading="$heading" '
+agents_section_state() {
+  awk -v heading="$2" -v marker="$3" '
     function normalize_title(value) {
       gsub(/[ \t]+/, " ", value)
       sub(/^ /, "", value)
@@ -203,34 +270,83 @@ managed_agents_section() {
       if (is_atx_h2(lines[line_no])) return 1
       return (line_no < NR && lines[line_no] ~ "^[ ]?[ ]?[ ]?[^[:space:]].*$" && is_setext_underline(lines[line_no + 1]))
     }
-    { if (NR == 1) sub(/^\xef\xbb\xbf/, ""); sub(/\r$/, ""); lines[NR] = $0 }
+    {
+      sub(/\r$/, "")
+      if (fence != "") {
+        if ($0 ~ /^[ ]?[ ]?[ ]?([`]+|~+)[ \t]*$/) {
+          close_line = $0
+          sub(/^ */, "", close_line)
+          if (index(close_line, fence) == 1) fence = ""
+        }
+        next
+      }
+      if (match($0, /^[ ]?[ ]?[ ]?(````*|~~~~*)/)) {
+        run = substr($0, 1, RLENGTH)
+        sub(/^ */, "", run)
+        if (substr(run, 1, 1) != "`" || !index(substr($0, RLENGTH+1), "`")) {
+          fence = run
+          next
+        }
+      }
+      lines[NR] = $0
+    }
     END {
       title = normalize_title(substr(heading, 4))
-      for (line_no = 1; line_no <= NR; line_no += 1) {
-        if (is_atx_h2(lines[line_no]) && atx_title(lines[line_no]) == title) {
-          count += 1
-          if (lines[line_no] != heading) invalid = 1
-          if (count == 1) start = line_no
-        }
-        if (line_no < NR && normalize_title(lines[line_no]) == title && is_setext_underline(lines[line_no + 1])) {
-          count += 1
-          invalid = 1
-          if (count == 1) start = line_no
-        }
+      for (i = 1; i <= NR; i++) {
+        if (is_h2(i)) {
+          active = 0
+          name = is_atx_h2(lines[i]) ? atx_title(lines[i]) : normalize_title(lines[i])
+          if (name == "ai 工具") { print "legacy"; exit }
+          if (name == title) {
+            if (found || lines[i] != heading) exit 2
+            found = active = 1
+          }
+        } else if (active && index(lines[i], marker)) marked = 1
       }
-      if (count != 1 || invalid) exit 2
-      end_line = start
-      for (line_no = start + 1; line_no <= NR; line_no += 1) {
-        if (is_h2(line_no)) break
-        end_line = line_no
-      }
-      while (end_line > start && lines[end_line] == "") end_line -= 1
-      for (line_no = start; line_no <= end_line; line_no += 1) {
-        print lines[line_no]
-      }
-      printf "__agent_toolchain_section_end__"
+      if (!found && fence != "") print "unclosed"
+      else if (!found) print "missing"
+      else if (marked) print "ready"
+      else print "unmarked"
     }
-  ' "$file"
+  ' "$1"
+}
+
+assert_git_targets() {
+  # 非 Git 项目仍可接入。工作树的 .git 也可能是文件。
+  git_dir=$PROJECT
+  while [ ! -e "$git_dir/.git" ] && [ -z "${GIT_DIR:-}" ]; do
+    parent=$(dirname "$git_dir") || die "无法确定项目父目录"
+    [ "$git_dir" != "$parent" ] || return 0
+    git_dir=$parent
+  done
+  tracked=$(git -C "$PROJECT" ls-files --cached -- "$@") || die "Git ls-files 失败（退出码 $?）"
+  [ -z "$tracked" ] || die "Git 已跟踪接入目标：${tracked%%'
+'*}"
+  rules=$(git -C "$PROJECT" check-ignore --no-index --verbose --non-matching -- "$@") || {
+    status=$?
+    [ "$status" -eq 1 ] || die "Git check-ignore 失败（退出码 $status）"
+  }
+  # 按裸路径、目录、配置的查询顺序处理。只有目录无匹配时才参考裸路径的否定规则。
+  negated_dir=
+  while IFS="$(printf '\t')" read -r rule target; do
+    case "$rule" in
+      *:[0-9]*:!*) case "$target" in
+        */*) die "Git 忽略规则冲突：$rule" ;;
+        *) negated_dir=$target/ ;;
+      esac ;;
+      ::) case "$target" in
+        .*/) [ "$target" != "$negated_dir" ] && ignore_rule_missing "$ignore" "^!?/?[.]${target#.}\\r?$" || die "Git 忽略规则未生效：$target" ;;
+      esac ;;
+    esac
+  done <<EOF
+$rules
+EOF
+}
+
+ignore_rule_missing() {
+  [ -f "$1" ] || return 0
+  if rg -q "$2" "$1"; then return 1; else status=$?; fi
+  [ "$status" -eq 1 ] || die "rg 检查 $1 失败（退出码 $status）"
 }
 
 managed_agents_block() {
@@ -287,8 +403,8 @@ configure_project() {
     [ ! -L "$zcode_dir" ] || die ".zcode 不能是 symlink"
     [ ! -e "$zcode_dir" ] || [ -d "$zcode_dir" ] || die ".zcode 必须是目录"
   fi
-  assert_plain_file_or_absent "$codex_config"
-  assert_plain_file_or_absent "$zcode_config"
+  [ "$wire_codex" -eq 0 ] || assert_plain_file_or_absent "$codex_config"
+  [ "$wire_zcode" -eq 0 ] || assert_plain_file_or_absent "$zcode_config"
   assert_plain_file_or_absent "$agents"
   assert_plain_file_or_absent "$ignore"
 
@@ -303,17 +419,9 @@ configure_project() {
   agents_block=$(managed_agents_block) || die '无法读取受管段落模板'
 
   if [ "$wire_codex" -eq 1 ]; then
-    if [ -f "$codex_config" ] && rg -q '^\[mcp_servers\.codegraph\][[:space:]]*$' "$codex_config"; then
-      main_body=$(toml_table_body "$codex_config" '[mcp_servers.codegraph]') || die ".codex/config.toml 的 CodeGraph 主表重复或无效"
-      env_body=$(toml_table_body "$codex_config" '[mcp_servers.codegraph.env]') || die ".codex/config.toml 的 CodeGraph env 表缺失、重复或无效"
-      printf '%s\n' "$main_body" | rg -q '^command[[:space:]]*=[[:space:]]*"codegraph"[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph command 冲突"
-      printf '%s\n' "$main_body" | rg -q '^[[:space:]]*"serve",[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph args 冲突"
-      printf '%s\n' "$main_body" | rg -q '^[[:space:]]*"--mcp",[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph args 冲突"
-      printf '%s\n' "$env_body" | rg -q '^CODEGRAPH_TELEMETRY[[:space:]]*=[[:space:]]*"0"[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph telemetry 配置冲突"
-      printf '%s\n' "$env_body" | rg -q '^CODEGRAPH_NO_UPDATE_CHECK[[:space:]]*=[[:space:]]*"1"[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph 更新检查配置冲突"
-      printf '%s\n' "$env_body" | rg -q '^DO_NOT_TRACK[[:space:]]*=[[:space:]]*"1"[[:space:]]*$' || die ".codex/config.toml 的 CodeGraph 追踪配置冲突"
-    elif [ -f "$codex_config" ] && rg -q '^\[mcp_servers\.codegraph\.' "$codex_config"; then
-      die ".codex/config.toml 存在不完整的 CodeGraph 表"
+    if [ -f "$codex_config" ]; then
+      table_state=$(codegraph_toml_state "$codex_config") || die ".codex/config.toml 的 CodeGraph 表重复、缺失或配置冲突"
+      [ "$table_state" = ready ] || codex_config_needs_write=1
     else
       codex_config_needs_write=1
     fi
@@ -343,7 +451,8 @@ if 'codegraph' in servers:
     env = server.get('env') if isinstance(server, dict) else None
     if (not isinstance(server, dict)
             or server.get('command') != 'codegraph'
-            or list(server.get('args') or []) != ['serve', '--mcp']
+            or server.get('type', 'stdio') != 'stdio'
+            or server.get('args') != ['serve', '--mcp']
             or not isinstance(env, dict)
             or env.get('CODEGRAPH_TELEMETRY') != '0'
             or env.get('CODEGRAPH_NO_UPDATE_CHECK') != '1'
@@ -383,37 +492,30 @@ PYEOF
     fi
   fi
 
-  if [ -f "$agents" ] && agents_heading_candidate "$agents" 'AI 工具'; then
-    die 'AGENTS.md 包含旧版 AI 工具注入标题；请人工迁移为当前 CodeGraph 与 RTK 受管标题'
-  fi
-  if [ -f "$agents" ] && [ "$(LC_ALL=C od -An -t x1 -N 3 "$agents" | tr -d ' \n')" = 'efbbbf' ]; then
-    die 'AGENTS.md 包含 UTF-8 BOM；请人工迁移为当前 CodeGraph 与 RTK 受管标题'
-  fi
-  if [ -f "$agents" ] && agents_heading_candidate "$agents" 'CodeGraph 与 RTK'; then
-    managed_section=$(managed_agents_section "$agents" "$agents_heading") || die 'AGENTS.md 的 CodeGraph 与 RTK 受管标题冲突或重复'
-    case "$managed_section" in
-      *__agent_toolchain_section_end__) managed_section=${managed_section%__agent_toolchain_section_end__} ;;
-      *) die 'AGENTS.md 的 CodeGraph 与 RTK 受管标题冲突' ;;
-    esac
-    if ! printf '%s\n' "$managed_section" | rg -qF -- "$managed_marker"; then
-      note "AGENTS.md 的受管段落没有 ${managed_marker}；请让 AI 读取 $SCRIPT_DIR/../references/managed-agents-block.md 并重写该段，保留项目特定补充。"
+  if [ -f "$agents" ]; then
+    if [ "$(LC_ALL=C od -An -t x1 -N 3 "$agents" | tr -d ' \n')" = 'efbbbf' ]; then
+      die 'AGENTS.md 包含 UTF-8 BOM；请人工迁移为当前 CodeGraph 与 RTK 受管标题'
     fi
+    section=$(agents_section_state "$agents" "$agents_heading" "$managed_marker") || die 'AGENTS.md 的 CodeGraph 与 RTK 受管标题冲突或重复'
+    case "$section" in
+      legacy) die 'AGENTS.md 包含旧版 AI 工具注入标题；请人工迁移为当前 CodeGraph 与 RTK 受管标题' ;;
+      unclosed) die 'AGENTS.md 代码围栏未闭合，无法追加受管段落' ;;
+      missing) agents_needs_write=1 ;;
+      unmarked) note "AGENTS.md 的受管段落没有 ${managed_marker}；请让 AI 读取 $SCRIPT_DIR/../references/managed-agents-block.md 并重写该段，保留项目特定补充。" ;;
+      ready) ;;
+      *) die '无法检查 AGENTS.md 受管标题' ;;
+    esac
   else
     agents_needs_write=1
   fi
-  if [ ! -f "$ignore" ] || ! rg -q '^/\.codegraph/\r?$' "$ignore"; then
-    ignore_needs_codegraph=1
-  fi
-  if [ "$wire_codex" -eq 1 ]; then
-    if [ ! -f "$ignore" ] || ! rg -q '^/\.codex/\r?$' "$ignore"; then
-      ignore_needs_codex=1
-    fi
-  fi
-  if [ "$wire_zcode" -eq 1 ]; then
-    if [ ! -f "$ignore" ] || ! rg -q '^/\.zcode/\r?$' "$ignore"; then
-      ignore_needs_zcode=1
-    fi
-  fi
+  set -- .codegraph .codegraph/
+  if [ "$wire_codex" -eq 1 ]; then set -- "$@" .codex .codex/ .codex/config.toml; fi
+  if [ "$wire_zcode" -eq 1 ]; then set -- "$@" .zcode .zcode/ .zcode/config.json; fi
+  assert_git_targets "$@"
+
+  if ignore_rule_missing "$ignore" '^/\.codegraph/\r?$'; then ignore_needs_codegraph=1; fi
+  if [ "$wire_codex" -eq 1 ] && ignore_rule_missing "$ignore" '^/\.codex/\r?$'; then ignore_needs_codex=1; fi
+  if [ "$wire_zcode" -eq 1 ] && ignore_rule_missing "$ignore" '^/\.zcode/\r?$'; then ignore_needs_zcode=1; fi
 
   if [ "$wire_codex" -eq 1 ]; then
     [ -e "$codex_dir" ] || mkdir "$codex_dir"
@@ -509,25 +611,43 @@ binary_in_dir() {
 
 codegraph_npm_root() {
   command -v npm >/dev/null 2>&1 || return 1
-  npm --prefix "$TOOLCHAIN_HOME/npm" root -g 2>/dev/null
+  npm --prefix "$TOOLCHAIN_HOME/npm" root -g
 }
 
 codegraph_npm_binary() {
   printf '%s/npm/bin/codegraph\n' "$TOOLCHAIN_HOME"
 }
 
+package_version() {
+  assert_plain_file_or_absent "$1"
+  [ -f "$1" ] || return 0
+  node -e '
+    const file = process.argv[1];
+    const value = JSON.parse(require("node:fs").readFileSync(file, "utf8"))?.version;
+    if (typeof value !== "string" || !/^[0-9]+(?:\.[0-9]+)+(?:-rc[0-9]+)?$/.test(value)) {
+      throw new Error(file + " 的 version 无效");
+    }
+    console.log(value);
+  ' "$1"
+}
+
+codegraph_installed_version() {
+  npm_root=$(codegraph_npm_root) || die "无法确定 npm 全局包目录"
+  [ -n "$npm_root" ] || die "npm 全局包目录为空"
+  package_dir="$npm_root/$CODEGRAPH_NPM_PACKAGE"
+  [ -e "$package_dir" ] || [ -L "$package_dir" ] || return 0
+  [ -f "$package_dir/package.json" ] || die "CodeGraph 包缺少版本清单：$package_dir/package.json"
+  package_version "$package_dir/package.json"
+}
+
 codegraph_npm_ready() {
-  npm_root=$(codegraph_npm_root) || return 1
+  npm_root=$(codegraph_npm_root 2>/dev/null) || return 1
   manifest="$npm_root/$CODEGRAPH_NPM_PACKAGE/package.json"
   binary=$(codegraph_npm_binary) || return 1
-  [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
   [ -e "$binary" ] && [ -x "$binary" ] || return 1
-  package_version=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$manifest" | head -n 1)
-  [ "$package_version" = "$CODEGRAPH_VERSION" ] || return 1
+  [ "$(package_version "$manifest")" = "$CODEGRAPH_VERSION" ] || return 1
   platform_package="$npm_root/$CODEGRAPH_NPM_PACKAGE/node_modules/@colbymchenry/codegraph-$PLATFORM/package.json"
-  [ -f "$platform_package" ] && [ ! -L "$platform_package" ] || return 1
-  platform_version=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$platform_package" | head -n 1)
-  [ "$platform_version" = "$CODEGRAPH_VERSION" ] || return 1
+  [ "$(package_version "$platform_package")" = "$CODEGRAPH_VERSION" ] || return 1
   public_binary="$TOOLCHAIN_BIN/codegraph"
   [ -f "$public_binary" ] && [ ! -L "$public_binary" ] && [ -x "$public_binary" ] || return 1
   codegraph_launcher_matches "$public_binary" || return 1
@@ -597,13 +717,18 @@ exec "$TOOLCHAIN_HOME/rtk/current/rtk" "\$@"
 EOF
 }
 
-write_rtk_launcher() {
+check_rtk_launcher() {
   path="$TOOLCHAIN_BIN/rtk"
-  temporary="$TOOLCHAIN_BIN/.agent-toolchain-rtk-$$"
   if [ -e "$path" ] || [ -L "$path" ]; then
     [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] && rtk_launcher_matches "$path" || die "$path 已被非受管理目标占用"
-    return
   fi
+}
+
+write_rtk_launcher() {
+  check_rtk_launcher
+  path="$TOOLCHAIN_BIN/rtk"
+  if [ -e "$path" ]; then return 0; fi
+  temporary="$TOOLCHAIN_BIN/.agent-toolchain-rtk-$$"
   cat <<EOF > "$temporary"
 #!/bin/sh
 export RTK_TELEMETRY_DISABLED=1
@@ -657,6 +782,12 @@ verify_failure() {
   return 1
 }
 
+# 无匹配返回 1。遍历失败时保留 find 的错误，不能当成目录安全或索引为空。
+find_any() {
+  first_match=$(find "$@" -print -quit) || die "无法检查目录：$1"
+  [ -n "$first_match" ]
+}
+
 verify_version_dir() {
   tool=$1
   version=$2
@@ -668,7 +799,7 @@ verify_version_dir() {
   receipt="$version_dir/receipt"
   [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] || { verify_failure "工具目录"; return 1; }
   [ -d "$version_dir" ] && [ ! -L "$version_dir" ] || { verify_failure "版本目录"; return 1; }
-  if find "$version_dir" -type l -print -quit | rg -q .; then
+  if find_any "$version_dir" -type l; then
     verify_failure "版本目录包含符号链接"
     return 1
   fi
@@ -712,7 +843,7 @@ quick_verify_version_dir() {
   receipt="$version_dir/receipt"
   [ -d "$tool_dir" ] && [ ! -L "$tool_dir" ] || return 1
   [ -d "$version_dir" ] && [ ! -L "$version_dir" ] || return 1
-  if find "$version_dir" -type l -print -quit | rg -q .; then
+  if find_any "$version_dir" -type l; then
     return 1
   fi
   [ -f "$binary" ] && [ ! -L "$binary" ] && [ -x "$binary" ] || return 1
@@ -745,7 +876,7 @@ assert_codegraph_index_safe() {
     die ".codegraph 必须是目录"
   fi
   if [ -d "$index" ]; then
-    if find "$index" \( -type l -o -type p -o -type b -o -type c \) -print -quit | rg -q .; then
+    if find_any "$index" \( -type l -o -type p -o -type b -o -type c \); then
       die ".codegraph 包含不安全的链接或特殊文件"
     fi
   fi
@@ -776,7 +907,7 @@ doctor() {
     fi
   done
   if is_ready codegraph; then
-    if [ -d "$PROJECT/.codegraph" ] && find "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore -print -quit | rg -q .; then
+    if [ -d "$PROJECT/.codegraph" ] && find_any "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore; then
       (cd "$PROJECT" && run_codegraph "$(managed_binary codegraph)" status) || die "CodeGraph 索引状态异常"
     else
       note "codegraph-index: needs_init"
@@ -952,7 +1083,8 @@ cleanup_install() {
   can_remove_destination=1
   if [ -n "${INSTALL_DESTINATION:-}" ]; then
     current="$TOOLCHAIN_HOME/$INSTALL_TOOL/current"
-    if [ -L "$current" ] && [ "$(readlink "$current")" = "$INSTALL_DESTINATION" ]; then
+    if [ "$INSTALL_PREVIOUS_CURRENT" != "$INSTALL_DESTINATION" ] &&
+        [ -L "$current" ] && [ "$(readlink "$current")" = "$INSTALL_DESTINATION" ]; then
       if [ -n "${INSTALL_PREVIOUS_CURRENT:-}" ]; then
         restore_link="$(dirname "$current")/.agent-toolchain-restore-$$"
         if ! ln -s "$INSTALL_PREVIOUS_CURRENT" "$restore_link"; then
@@ -975,7 +1107,9 @@ cleanup_install() {
     if [ "${INSTALL_PUBLIC_CREATED:-0}" -eq 1 ] && [ "$can_remove_destination" -eq 1 ]; then
       rm -f "$TOOLCHAIN_BIN/$INSTALL_TOOL"
     fi
-    [ "$can_remove_destination" -eq 0 ] || rm -rf "$INSTALL_DESTINATION"
+    if [ "$INSTALL_DESTINATION_CREATED" -eq 1 ] && [ "$can_remove_destination" -eq 1 ]; then
+      rm -rf "$INSTALL_DESTINATION"
+    fi
   elif [ -n "${INSTALL_STAGE:-}" ]; then
     rm -rf "$INSTALL_STAGE"
   fi
@@ -1016,7 +1150,9 @@ switch_current() {
     die "受管理目录中的 current 不是 symlink"
   fi
   write_rtk_launcher
-  atomic_link "$version_dir" "$tool_dir/current"
+  if [ ! -L "$tool_dir/current" ] || [ "$(readlink "$tool_dir/current")" != "$version_dir" ]; then
+    atomic_link "$version_dir" "$tool_dir/current"
+  fi
 }
 
 install_tool() {
@@ -1033,15 +1169,24 @@ install_tool() {
     note "$tool $version 已就绪"
     return 0
   fi
-  [ ! -e "$destination" ] && [ ! -L "$destination" ] || die "$destination 已存在但不健康，拒绝覆盖"
-  if [ "$DRY_RUN" -eq 1 ]; then
+  reuse_version=0
+  if [ -e "$destination" ] || [ -L "$destination" ]; then
+    verify_version_dir "$tool" "$version" || die "$destination 已存在但不健康，拒绝覆盖"
+    reuse_version=1
+    if [ "$DRY_RUN" -eq 1 ]; then
+      check_rtk_launcher
+      note "dry-run: 从 $destination 恢复 current 和 $TOOLCHAIN_BIN/$tool"
+      return 0
+    fi
+  elif [ "$DRY_RUN" -eq 1 ]; then
     note "dry-run: 下载 $url"
     note "dry-run: 验证 SHA-256 $expected_sha"
     note "dry-run: 安装到 $destination 并创建 $TOOLCHAIN_BIN/$tool"
     return 0
   fi
   INSTALL_TOOL=$tool
-  INSTALL_WORK=$(mktemp -d "${TMPDIR:-/tmp}/agent-toolchain.XXXXXX")
+  INSTALL_WORK=
+  INSTALL_DESTINATION_CREATED=0
   INSTALL_STAGE=
   INSTALL_DESTINATION=
   INSTALL_PUBLIC_CREATED=0
@@ -1050,6 +1195,30 @@ install_tool() {
     INSTALL_PREVIOUS_CURRENT=$(readlink "$TOOLCHAIN_HOME/$tool/current")
   fi
   trap 'cleanup_install' EXIT HUP INT TERM
+  if [ "$reuse_version" -eq 0 ]; then
+    install_new_version "$tool" "$version" "$url" "$expected_sha" "$destination"
+    INSTALL_DESTINATION_CREATED=1
+  fi
+  INSTALL_DESTINATION=$destination
+  switch_current "$tool" "$version"
+  is_ready "$tool" || die "$tool 发布后验证失败"
+  INSTALL_DESTINATION=
+  trap - EXIT HUP INT TERM
+  if [ -n "$INSTALL_WORK" ]; then
+    rm -rf "$INSTALL_WORK" || note "无法清理临时目录：$INSTALL_WORK"
+    note "$tool $version 已安装"
+  else
+    note "$tool $version 已恢复入口"
+  fi
+}
+
+install_new_version() {
+  tool=$1
+  version=$2
+  url=$3
+  expected_sha=$4
+  destination=$5
+  INSTALL_WORK=$(mktemp -d "${TMPDIR:-/tmp}/agent-toolchain.XXXXXX")
   archive="$INSTALL_WORK/$(tool_value "$tool" asset)"
   note "下载 $tool $version"
   download_archive "$url" "$archive" "$INSTALL_WORK" "$tool $version"
@@ -1059,18 +1228,20 @@ install_tool() {
   extract="$INSTALL_WORK/extract"
   mkdir "$extract"
   tar -xzf "$archive" -C "$extract"
-  if find "$extract" \( -type l -o -type p -o -type b -o -type c \) -print -quit | rg -q .; then
+  if find_any "$extract" \( -type l -o -type p -o -type b -o -type c \); then
     die "归档解压后包含不允许的文件类型"
   fi
-  candidate=$(find "$extract" -type f -name "$tool" -perm -u+x -print | head -n 1)
+  candidate=$(find "$extract" -type f -name "$tool" -perm -u+x -print) || die "无法检查归档内容"
   [ -n "$candidate" ] || die "归档中未找到可执行 $tool"
-  [ "$(find "$extract" -type f -name "$tool" -perm -u+x -print | wc -l | tr -d ' ')" = 1 ] || die "归档中存在多个 $tool 可执行文件"
+  case "$candidate" in *'
+'*) die "归档中存在多个 $tool 可执行文件" ;; esac
   assert_binary_architecture "$candidate" "$tool"
   mkdir -p "$TOOLCHAIN_HOME/$tool"
   [ ! -L "$TOOLCHAIN_HOME/$tool" ] || die "受管理工具目录不能是 symlink"
-  INSTALL_STAGE="$TOOLCHAIN_HOME/$tool/.install-$version-$$"
-  [ ! -e "$INSTALL_STAGE" ] && [ ! -L "$INSTALL_STAGE" ] || die "安装暂存目录已存在：$INSTALL_STAGE"
-  mkdir "$INSTALL_STAGE"
+  stage_path="$TOOLCHAIN_HOME/$tool/.install-$version-$$"
+  [ ! -e "$stage_path" ] && [ ! -L "$stage_path" ] || die "安装暂存目录已存在：$stage_path"
+  mkdir "$stage_path"
+  INSTALL_STAGE=$stage_path
   install -m 755 "$candidate" "$INSTALL_STAGE/$tool"
   stage_binary=$(binary_in_dir "$tool" "$INSTALL_STAGE")
   binary_sha=$(sha256_file "$stage_binary")
@@ -1082,74 +1253,116 @@ install_tool() {
   fi
   version_matches "$tool" "$stage_binary" "$version" || die "$tool 版本验证失败"
   mv "$INSTALL_STAGE" "$destination"
-  # Keep destination in the cleanup trap until both managed links are verified.
   INSTALL_STAGE=
-  INSTALL_DESTINATION=$destination
-  switch_current "$tool" "$version"
-  is_ready "$tool" || die "$tool 发布后验证失败"
-  INSTALL_DESTINATION=
-  note "$tool $version 已安装"
-  trap - EXIT HUP INT TERM
-  rm -rf "$INSTALL_WORK" || note "无法清理临时目录：$INSTALL_WORK"
+}
+
+render_command_path() {
+  profile_input=$1
+  [ -f "$profile_input" ] || profile_input=/dev/null
+  if [ "$1" = "$2" ]; then
+    path_line='PATH='"$TOOLCHAIN_BIN"':${PATH}'
+  else
+    path_line='export PATH="'"$TOOLCHAIN_BIN"':$PATH"'
+  fi
+  # 单行旧标记也必须紧跟本驱动生成的 PATH，不能盲目跳过用户的下一行。
+  PATH_LINE="$path_line" awk '
+    BEGIN {
+      start = "# >>> agent-toolchain command path >>>"
+      finish = "# <<< agent-toolchain command path <<<"
+      legacy = "# agent-toolchain command path"
+    }
+    { line = $0; sub(/\r$/, "", line) }
+    NR == 1 && /\r$/ { eol = "\r" }
+    expect_path {
+      if (line != ENVIRON["PATH_LINE"]) exit 1
+      expect_path = 0
+      next
+    }
+    expect_end {
+      if (line != finish) exit 1
+      expect_end = 0
+      next
+    }
+    line == start || line == legacy {
+      if (seen++) exit 1
+      expect_path = 1
+      expect_end = (line == start)
+      next
+    }
+    line == finish { exit 1 }
+    { print }
+    END {
+      if (expect_path || expect_end) exit 1
+      print start eol
+      print ENVIRON["PATH_LINE"] eol
+      print finish eol
+    }
+  ' < "$profile_input"
 }
 
 ensure_posix_command_path() {
+  mode=${1:-apply}
+  case "${SHELL:-}" in
+    */zsh) set -- "$HOME/.zprofile" "$HOME/.zshrc" ;;
+    */bash)
+      login_profile="$HOME/.bash_profile"
+      for candidate in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+          login_profile=$candidate
+          break
+        fi
+      done
+      set -- "$login_profile" "$HOME/.bashrc"
+      ;;
+    *) set -- "$HOME/.profile" ;;
+  esac
+  environment_file=
+  if [ "$PLATFORM_OS" = linux ]; then
+    environment_dir="$HOME/.config/environment.d"
+    environment_file="$environment_dir/90-agent-toolchain.conf"
+    [ ! -L "$environment_dir" ] && { [ ! -e "$environment_dir" ] || [ -d "$environment_dir" ]; } || die "$environment_dir 必须是非链接目录"
+    set -- "$@" "$environment_file"
+  fi
+  for profile do
+    assert_plain_file_or_absent "$profile"
+    render_command_path "$profile" "$environment_file" >/dev/null || die "$profile 的 PATH 受管标记或内容冲突"
+  done
+  if [ "$mode" = check ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      note "dry-run: 检查并按需写入命令入口 $TOOLCHAIN_BIN/codegraph"
+      for profile do note "dry-run: 检查并按需更新 PATH 文件 $profile"; done
+      if [ "$PLATFORM_OS" = darwin ] && command -v launchctl >/dev/null 2>&1; then
+        note "dry-run: 更新 macOS 图形会话 PATH"
+      fi
+    fi
+    return 0
+  fi
   node_bin=$(dirname "$(command -v node)")
   write_codegraph_launcher
   export PATH="$TOOLCHAIN_BIN:$PATH"
-  case "${SHELL:-}" in
-    */zsh) set -- "$HOME/.zprofile" "$HOME/.zshrc" ;;
-    */bash) set -- "$HOME/.bash_profile" "$HOME/.bashrc" ;;
-    *) set -- "$HOME/.profile" ;;
-  esac
   for profile do
-    assert_plain_file_or_absent "$profile"
-    temporary="${profile}.agent-toolchain-$$"
-    if [ -f "$profile" ]; then
-      awk '
-        $0 == "# >>> agent-toolchain command path >>>" { in_block = 1; next }
-        $0 == "# <<< agent-toolchain command path <<<" { in_block = 0; next }
-        $0 == "# agent-toolchain command path" { getline; next }
-        !in_block { print }
-      ' "$profile" > "$temporary"
-    else
-      : > "$temporary"
+    if [ "$profile" = "$environment_file" ]; then mkdir -p "$environment_dir"; fi
+    temporary=$(mktemp "${profile}.agent-toolchain.XXXXXX")
+    if [ -f "$profile" ] && ! cp -p "$profile" "$temporary"; then
+      rm -f "$temporary"
+      die "无法保留 $profile 的文件权限"
     fi
-    printf '%s\n' '# >>> agent-toolchain command path >>>' >> "$temporary"
-    printf 'export PATH="%s:$PATH"\n' "$TOOLCHAIN_BIN" >> "$temporary"
-    printf '%s\n' '# <<< agent-toolchain command path <<<' >> "$temporary"
+    if ! render_command_path "$profile" "$environment_file" > "$temporary"; then
+      rm -f "$temporary"
+      die "无法更新 $profile 的 PATH 受管段落"
+    fi
+    if [ -f "$profile" ] && cmp -s "$temporary" "$profile"; then
+      rm -f "$temporary"
+      continue
+    fi
     atomic_replace "$temporary" "$profile"
-    note "已将 CodeGraph/RTK 命令路径写入 ${profile}；新开的终端会自动生效。"
+    note "已将 CodeGraph/RTK 命令路径写入 ${profile}；新会话会自动加载。"
   done
   if [ "$PLATFORM_OS" = darwin ] && command -v launchctl >/dev/null 2>&1; then
     gui_path=$(launchctl getenv PATH 2>/dev/null || true)
     [ -n "$gui_path" ] || gui_path='/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'
     gui_path=$(printf '%s' "$TOOLCHAIN_BIN:$node_bin:$gui_path" | awk -v RS=: '$0 != "" && !seen[$0]++' | paste -sd: -)
     launchctl setenv PATH "$gui_path" || note "无法更新 macOS 图形会话 PATH；新开的终端仍会生效。"
-  elif [ "$PLATFORM_OS" = linux ]; then
-    environment_dir="$HOME/.config/environment.d"
-    environment_file="$environment_dir/90-agent-toolchain.conf"
-    if [ ! -e "$environment_dir" ]; then
-      mkdir -p "$environment_dir"
-    fi
-    [ -d "$environment_dir" ] && [ ! -L "$environment_dir" ] || die "$environment_dir 必须是非链接目录"
-    assert_plain_file_or_absent "$environment_file"
-    temporary="${environment_file}.agent-toolchain-$$"
-    if [ -f "$environment_file" ]; then
-      awk '
-        $0 == "# >>> agent-toolchain command path >>>" { in_block = 1; next }
-        $0 == "# <<< agent-toolchain command path <<<" { in_block = 0; next }
-        $0 == "# agent-toolchain command path" { getline; next }
-        !in_block { print }
-      ' "$environment_file" > "$temporary"
-    else
-      : > "$temporary"
-    fi
-    printf '%s\n' '# >>> agent-toolchain command path >>>' >> "$temporary"
-    printf 'PATH=%s:${PATH}\n' "$TOOLCHAIN_BIN" >> "$temporary"
-    printf '%s\n' '# <<< agent-toolchain command path <<<' >> "$temporary"
-    atomic_replace "$temporary" "$environment_file"
-    note "已写入 Linux 用户环境路径；新会话会自动加载。"
   fi
 }
 
@@ -1178,8 +1391,30 @@ install_codegraph_npm() {
   note "CodeGraph $CODEGRAPH_VERSION 已通过 npm 全局安装"
 }
 
+rtk_installed_version() {
+  rtk_current="$TOOLCHAIN_HOME/rtk/current"
+  [ -L "$rtk_current" ] || [ -e "$rtk_current" ] || return 0
+  rtk_target=$(readlink "$rtk_current") || die "无法读取 RTK current：$rtk_current"
+  rtk_version=${rtk_target##*/}
+  version_is_safe "$rtk_version" || die "RTK current 版本无效：$rtk_target"
+  printf '%s\n' "$rtk_version"
+}
+
 bootstrap() {
   [ "$APPLY" -ne "$DRY_RUN" ] || die "bootstrap 必须且只能指定 --dry-run 或 --apply"
+  installed_version=$(codegraph_installed_version) || die "无法读取受管 CodeGraph 版本"
+  active_rtk=$(rtk_installed_version) || die "无法读取受管 RTK 版本"
+  if [ -n "$installed_version" ] && [ "$installed_version" != "$CODEGRAPH_VERSION" ]; then
+    die "已安装 CodeGraph ${installed_version}，切换版本请使用 upgrade"
+  fi
+  if [ -n "$active_rtk" ] && [ "$active_rtk" != "$RTK_VERSION" ]; then
+    die "当前 RTK ${active_rtk}，切换版本请使用 upgrade"
+  fi
+  install_managed_tools
+}
+
+install_managed_tools() {
+  ensure_posix_command_path check
   network_preflight
   set +e
   (set -e; install_codegraph_npm)
@@ -1204,7 +1439,7 @@ bootstrap() {
 init_codegraph() {
   is_ready codegraph || die "CodeGraph 尚未安装"
   assert_codegraph_index_safe
-  if [ -d "$PROJECT/.codegraph" ] && find "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore -print -quit | rg -q .; then
+  if [ -d "$PROJECT/.codegraph" ] && find_any "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore; then
     note ".codegraph 已有索引；执行增量同步"
     (cd "$PROJECT" && run_codegraph "$(managed_binary codegraph)" sync)
     (cd "$PROJECT" && run_codegraph "$(managed_binary codegraph)" status)
@@ -1218,7 +1453,7 @@ init_codegraph() {
 rebuild_codegraph_index() {
   is_ready codegraph || die "CodeGraph 尚未安装"
   assert_codegraph_index_safe
-  if [ -d "$PROJECT/.codegraph" ] && find "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore -print -quit | rg -q .; then
+  if [ -d "$PROJECT/.codegraph" ] && find_any "$PROJECT/.codegraph" -mindepth 1 ! -name .gitignore; then
     note "CodeGraph 版本已变化；执行全量索引重建"
     (cd "$PROJECT" && run_codegraph "$(managed_binary codegraph)" index) || die "CodeGraph index 失败"
   else
@@ -1230,33 +1465,43 @@ rebuild_codegraph_index() {
 
 upgrade() {
   [ "$APPLY" -ne "$DRY_RUN" ] || die "upgrade 必须且只能指定 --dry-run 或 --apply"
-  codegraph_needs_upgrade=0
-  rtk_needs_upgrade=0
-  is_ready codegraph || codegraph_needs_upgrade=1
-  is_ready rtk || rtk_needs_upgrade=1
-  if [ "$codegraph_needs_upgrade" -eq 0 ] && [ "$rtk_needs_upgrade" -eq 0 ]; then
-    note "CodeGraph、RTK 已是当前受支持版本；不下载或重建索引"
-    if [ "$DRY_RUN" -eq 1 ]; then
-      note "dry-run: 将运行完整 doctor"
-      return
-    fi
-    doctor
-    return
+  installed_version=$(codegraph_installed_version) || die "无法读取受管 CodeGraph 版本"
+  rtk_installed_version >/dev/null || die "无法读取受管 RTK 版本"
+
+  # 版本切换后即使中断，也能按项目补做尚未完成的索引重建。
+  project_key=$(node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").realpathSync(process.argv[1])).digest("hex")' "$PROJECT") || die "无法确定项目路径"
+  marker="$TOOLCHAIN_HOME/.index-pending-$project_key"
+  rebuild=0
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    [ -d "$marker" ] && [ ! -L "$marker" ] || die "无效的待重建记录：$marker"
+    if find_any "$marker" -mindepth 1; then die "待重建记录非空：$marker"; fi
+    rebuild=1
+  elif [ "$installed_version" != "$CODEGRAPH_VERSION" ]; then
+    rebuild=1
   fi
-  bootstrap
+  if [ "$rebuild" -eq 1 ]; then
+    assert_codegraph_index_safe
+    if [ "$APPLY" -eq 1 ] && [ ! -d "$marker" ]; then mkdir -p "$marker"; fi
+  fi
+  if is_ready codegraph && is_ready rtk; then
+    note "CodeGraph、RTK 已就绪，无需下载"
+  else
+    install_managed_tools
+  fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    if [ "$codegraph_needs_upgrade" -eq 1 ]; then
-      note "dry-run: CodeGraph 升级后将执行 codegraph index 全量重建"
+    if [ "$rebuild" -eq 1 ]; then
+      note "dry-run: 将执行 codegraph index 全量重建，索引为空或缺失时初始化"
     else
-      note "dry-run: CodeGraph 已是当前受支持版本；将保留现有索引"
+      note "dry-run: 将保留现有索引"
     fi
     note "dry-run: 将运行完整 doctor"
     return
   fi
-  if [ "$codegraph_needs_upgrade" -eq 1 ]; then
+  if [ "$rebuild" -eq 1 ]; then
     rebuild_codegraph_index
+    rmdir "$marker"
   else
-    note "CodeGraph 已是当前受支持版本；保留现有索引"
+    note "保留现有索引"
   fi
   doctor
 }
