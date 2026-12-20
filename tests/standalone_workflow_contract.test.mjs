@@ -261,6 +261,14 @@ async function seedModelBindings(home, overrides = {}) {
 
 const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'deep-dive-review', 'test-strategy', 'security-audit'];
 
+async function assertTlcAssets(skillDir) {
+  const assets = path.join(skillDir, 'assets');
+  const jar = await readFile(path.join(assets, 'tla2tools.jar'));
+  assert.equal(crypto.createHash('sha256').update(jar).digest('hex'),
+    'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7', 'official TLA+ v1.8.0 release JAR');
+  assert.equal((await readFile(path.join(assets, '.tlaplus', 'esc.txt'), 'utf8')).trimEnd(), 'NO_STATISTICS');
+}
+
 async function assertSharedSkillsDeployed(skillsDir, client) {
   for (const name of [...sharedSkillNames, 'orchestrate-model-workflow']) {
     assert.match(await readFile(path.join(skillsDir, name, 'SKILL.md'), 'utf8'), /^---/);
@@ -277,6 +285,7 @@ async function assertSharedSkillsDeployed(skillsDir, client) {
       (await readFile(path.join(sourceDeepDiveDir, 'references', ref), 'utf8')).replaceAll('\r\n', '\n'), `installed deep-dive reference: ${ref}`);
   }
   const strategySkill = await readFile(path.join(skillsDir, 'test-strategy', 'SKILL.md'), 'utf8');
+  await assertTlcAssets(path.join(skillsDir, 'test-strategy'));
   const sourceStrategyDir = path.join(repository, 'shared', 'skills', 'test-strategy');
   assert.equal(strategySkill.replaceAll('\r\n', '\n'), (await readFile(path.join(sourceStrategyDir, 'SKILL.md'), 'utf8')).replaceAll('\r\n', '\n'));
   const expectedRefs = (await readdir(path.join(sourceStrategyDir, 'references')))
@@ -1306,6 +1315,14 @@ test('test strategy skill references resolve and installers register it', async 
   const skillDir = path.join(repository, 'shared', 'skills', 'test-strategy');
   const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
   assert.match(text, /^---\r?\nname: test-strategy\r?\n/);
+  const decisions = markdownSection(text, '决策步骤');
+  assertRule(decisions, /设计阶段/, /TLA\+/, /TLC/, /\]\(references\/formal-verification\.md\)/);
+  assertRule(decisions, /输入/, /操作序列/, /属性测试/, /\]\(references\/property-based-tests\.md\)/);
+  assertRule(decisions, /并发测试/, /故障注入/, /恢复与一致性验证/, /\]\(references\/concurrency-and-recovery\.md\)/);
+  const formal = await readFile(path.join(skillDir, 'references', 'formal-verification.md'), 'utf8');
+  assert.match(formal, /assets\/tla2tools\.jar/);
+  assert.match(formal, /-Duser\.home=/);
+  await assertTlcAssets(skillDir);
   const timing = markdownSection(await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8'), '何时运行');
   for (const guidance of [text, timing]) {
     assert.match(guidance, /最终验收/);

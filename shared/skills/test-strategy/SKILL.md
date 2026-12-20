@@ -1,6 +1,6 @@
 ---
 name: test-strategy
-description: 用于制定或调整测试策略、选择本次影响范围内的测试与命令，以及按证据选择场景或性能测试。不自动改写测试结构。
+description: 制定或调整测试策略，按影响选择范围与命令。涵盖 TLA+ / TLC 模型检查、属性测试、并发测试、故障注入、恢复与一致性验证、场景和性能测试。不自动改写测试结构。
 ---
 
 # 测试策略
@@ -10,6 +10,9 @@ description: 用于制定或调整测试策略、选择本次影响范围内的�
 ## 决策步骤
 
 - 复用项目现有[测试入口](references/selection-and-commands.md)。脚本、配置和文档都看实际用途，尤其关注工具或模型依赖的契约。范围不明时先追踪消费者，说明剩余缺口。
+- 并发交错、乱序或部分失败可能破坏关键约束时，在设计阶段优先用 [TLA+ / TLC 模型检查](references/formal-verification.md)验证状态转换。
+- 同一性质应在大量输入组合或操作序列下成立时，用[属性测试](references/property-based-tests.md)验证实现。
+- 多方竞争、保障机制失效或操作结果未知时，按风险组合[并发测试、故障注入、恢复与一致性验证](references/concurrency-and-recovery.md)。从业务约束选测，不凭业务名称或技术栈套用方案。
 - 用户说“基准测试”默认指[功能基线](references/baseline-tests.md)。阶段可验收时集中验证相关行为，保持快速、确定、隔离。返工只复测受影响部分。
 - [场景测试](references/scenario-tests.md)默认留到最终验收。已评审的阶段或实验确需真实环境证据才能继续时，在授权范围内提前验证最小相关 flow。默认命令在加载前排除场景模块。
 - 仅在有相关 SLO、性能目标或热点证据时选择[性能测试](references/performance-tests.md)。
