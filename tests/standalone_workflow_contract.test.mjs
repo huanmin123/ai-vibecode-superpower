@@ -403,7 +403,12 @@ test('both review stages apply the global evidence rules to reviewers’ own rec
   const evidence = markdownSection(text, '取证与实施');
   assertRule(evidence, /改变关键决策/, /影响成本或风险/, /难以撤销/, /主动查找.*反例/);
   assertRule(evidence, /职责边界/, /不擅加功能/);
-  assertRule(evidence, /防御逻辑/, /重复校验/, /参数限制及其取值/, /可核依据/);
+  assertRule(evidence, /新增安全措施/, /防御逻辑/, /重复校验/, /参数限制及其取值须有可核依据/, /明确需求、适用契约或具体风险/);
+  assert.match(evidence, /日常设计、开发和评审遵守适用的安全规范，安全检查限于本次需求及其影响/);
+  assert.match(evidence, /有依据但影响不明的安全线索定向核实/);
+  assert.match(evidence, /仅在用户或项目明确要求时，按授权范围开展专项安全审计/);
+  assertRule(evidence, /实现和维护成本/, /性能/, /用户体验/, /影响最小/);
+  assert.match(evidence, /防护措施显著影响正常使用且取舍未定，交用户决定/);
   const reviews = markdownSection(text, '评审与验证');
   assertRule(reviews, /需求评审和实施后复审/, /审核者自己的建议/, /遵守「取证与实施」/, /说明必要性和取值依据/);
   assertRule(reviews, /不得凭个人偏好/, /假想风险/, /无关远期问题/, /追加要求/, /收紧限制/, /阻断交付/);
@@ -683,7 +688,7 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(body, /需求正确性[^\n]*误解、遗漏和过度设计/);
   assert.match(body, /技术可行性[^\n]*关键假设[^\n]*最小验证[^\n]*不能放行/);
   assert.match(body, /项目适配性[^\n]*插件边界[^\n]*复用/);
-  assert.match(body, /改造成本[^\n]*模块及数量[^\n]*成本明显更低/);
+  assert.match(body, /改造成本[^\n]*模块及数量[^\n]*实施、验证、维护及用户使用成本[^\n]*成本明显更低[^\n]*相同约束/);
   assert.match(body, /影响范围[^\n]*调用方、数据和外部接口/);
   assert.match(body, /设计完整性[^\n]*数据结构[^\n]*状态转换、异常行为/);
   assert.match(body, /兼容与迁移[^\n]*新安装[^\n]*升级[^\n]*历史数据[^\n]*回滚/);
@@ -930,7 +935,7 @@ test('workflow rejects pre-review sign-off, stale coverage and repeated disputes
   }
   assert.match(promote, /最终版本[^。]*未提交变更[^。]*验证证据/);
   assert.match(promote, /免审由主代理核实自动免审依据或用户选择仍有效且未触底线[^。]*轻量审核和正常审核须有覆盖最终版本的独立复审通过结论/);
-  assert.match(promote, /非阻断建议默认只报告[^。]*不自动修改或送审/);
+  assert.match(promote, /一般性安全加固等非阻断建议默认只报告，不自动修改或送审/);
   assert.match(promote, /主代理核对差异[^。]*仅调整文字或格式[^。]*不影响语义、行为、契约和验收且无额外审核要求[^。]*可沿用原结论[^。]*无需重测或再审/);
   assert.match(promote, /相关变化或影响不明[^。]*补验[^。]*新的独立复审者增量复评[^。]*回到 Plan/);
   assert.match(recovery, /替代审核者须能独立承担原审核职责/);
@@ -1050,6 +1055,7 @@ function assertReviewBlockers(table) {
   assert.deepEqual(header, ['核查项', '判定为 blocker 的条件']);
   const expected = new Map([
     ['需求', ['遗漏必需行为', '违反验收条件', '或缺少必要的验证证据']],
+    ['安全', ['违反本次适用的安全要求（用户确认不能豁免）', '或本次改动引入或加剧了安全风险且能指出可核实的触发路径和具体后果（仅排除用户知情后明确接受的部分）']],
     ['范围', ['越界改变既有行为', '包括新增校验拒绝此前能成功的正常请求']],
     ['影响', ['破坏调用方或消费者', '无需求依据却修改、删除或跳过既有测试', '或经过改动代码的既有功能缺少验证证据']],
     ['实现', ['改动放错层或模块', '或无理由重复已有能力']],
@@ -1074,6 +1080,10 @@ test('workflow blocker conditions stay attached to their verdict across reorderi
   assert.throws(() => assertReviewBlockers([header.replace('判定为', '不判定为'), divider, ...rows]), assert.AssertionError);
   for (const [original, replacement] of [
     ['遗漏必需行为', '遗漏必需行为可放行'],
+    ['违反本次适用的安全要求', '未采纳一般性安全加固建议'],
+    ['用户确认不能豁免', '用户确认即可豁免'],
+    ['仅排除用户知情后明确接受的部分', '用户同意方案即排除全部风险'],
+    ['可核实的触发路径和具体后果', '假想风险'],
     ['越界改变既有行为', '越界改变既有行为通常不阻塞交付'],
     ['越界改变既有行为', '越界改变既有行为之外的改动'],
     ['正常请求', '正常请求时可予通过'],
