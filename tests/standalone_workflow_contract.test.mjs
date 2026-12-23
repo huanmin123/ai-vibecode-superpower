@@ -378,7 +378,6 @@ test('global instructions route commands and reviews on demand without relaxing 
   assertRule(reviews, /复杂任务/, /诊断/, /定案/, /主代理先读 `orchestrate-model-workflow`/, /调度.*验收/);
   assertRule(reviews, /子代理/, /职责/, /任务交接/, /按需查阅/, /无需预读全文/);
   assert.match(reviews, /仅读取多个文件不触发协作/);
-  assertRule(reviews, /三档/, /须说明/, /可核依据/, /影响/, /理由/);
   assertRule(reviews, /选级.*只问一次/, /核实.*用户选择/, /来源/, /范围/);
   assert.match(reviews, /等级未定不得实施/);
   assert.match(reviews, /免审仍须取证自检/);
@@ -387,13 +386,34 @@ test('global instructions route commands and reviews on demand without relaxing 
   assertRule(reviews, /强制底线.*不得降档/, /升级.*暂停受影响工作.*补审/);
   assert.match(text, /部署[^。]*推送[^。]*明确授权/);
   assert.match(text, /已暂存、未暂存和未跟踪/);
-  assert.match(text, /\.git[^。]*专门授权/);
+  const protection = markdownSection(text, '授权与保护');
+  assertRule(protection, /删除其他内容/, /递归/, /通配符/, /不得包含.*\.git/);
+  assertRule(protection, /清理或重建.*\.git/, /须用户专门授权/);
   assert.match(text, /未经用户明确授权[^。]*分支[^。]*工作树[^。]*仓库副本/);
 });
 
-test('review choices and operation approvals require evidence in the request itself', async () => {
+test('decision requests distinguish supported recommendations from unresolved choices', async () => {
+  const text = await readFile(baseAgents, 'utf8');
+  assertRule(markdownSection(text, '沟通与决策'), /用户决策/, /选项差异/, /具体问题/, /依据充分时.*建议和理由/);
+  assertRule(markdownSection(text, '取证与实施'), /关键依据不足时/, /不作确定性推荐/);
+});
+
+test('both review stages apply the global evidence rules to reviewers’ own recommendations', async () => {
+  const text = await readFile(baseAgents, 'utf8');
+  const evidence = markdownSection(text, '取证与实施');
+  assertRule(evidence, /改变关键决策/, /影响成本或风险/, /难以撤销/, /主动查找.*反例/);
+  assertRule(evidence, /职责边界/, /不擅加功能/);
+  assertRule(evidence, /防御逻辑/, /重复校验/, /参数限制及其取值/, /可核依据/);
+  const reviews = markdownSection(text, '评审与验证');
+  assertRule(reviews, /需求评审和实施后复审/, /审核者自己的建议/, /遵守「取证与实施」/, /说明必要性和取值依据/);
+  assertRule(reviews, /不得凭个人偏好/, /假想风险/, /无关远期问题/, /追加要求/, /收紧限制/, /阻断交付/);
+});
+
+test('review choices, kickoff explanations and operation approvals require evidence', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '授权与保护');
-  assertRule(rules, /选级/, /授权请求/, /须写明/, /具体事项/, /可核事实及出处/, /影响范围/, /提问原因/);
+  assertRule(rules, /三档/, /选级提问或开工说明/, /授权请求/, /均须写明/, /具体事项/, /可核事实及出处/, /影响范围/);
+  assert.match(rules, /定级须说明理由/);
+  assert.match(rules, /提问须说明为何需要用户决定/);
   assert.match(rules, /申请授权[^。]*现有授权缺口/);
   assert.match(rules, /缺证先补/);
   assert.match(rules, /已有授权覆盖时无需重复询问/);
@@ -478,7 +498,9 @@ test('workflow reuses verified evidence within each independent review and expan
   assertRule(rules, /版本/, /环境/, /覆盖范围相符/, /原始结果可核/, /复用验证/, /只补变化和缺口/);
   assertRule(rules, /检索失败/, /报告原始错误/, /已查范围/, /不能当作无匹配/);
   assertRule(rules, /共用证据/, /路径失效/, /跨界风险/, /主代理/, /只由一人补查/, /共享结果/);
-  assertRule(rules, /同阶段同类审核/, /新实例/, /原回复及依据/, /通过项/, /证据位置/, /未决项/, /差异/, /修订证据/);
+  assertRule(rules, /同阶段同类审核/, /派发前/, /主代理/, /新实例/, /原回复及依据/, /通过项/, /证据位置/, /未决项/, /差异/, /修订证据/, /版本/, /影响范围/);
+  assertRule(rules, /完整原文/, /可访问的引用/, /摘要不能替代/, /缺项先补/);
+  assertRule(rules, /原回复确实无法恢复/, /不得沿用/, /重新核查/);
   assertRule(rules, /独立核对基线/, /复核范围限于/, /未决项/, /变化/, /调用方/, /既有行为/);
   assertRule(rules, /仅对独立确认未受影响/, /沿用原依据和结论/, /区分复核与沿用项/, /完整覆盖当前版本/);
   assertRule(rules, /基线不明/, /缺证/, /冲突/, /遗漏/, /新风险/, /扩查/, /范围不明则完整核查/);
@@ -592,7 +614,9 @@ test('requirements review gates normal implementation and handoff plans even in 
   assertRule(scope, /未通过只交.*草案和缺口/, /通过.*不自动授权实施/);
   assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
   assertRule(plan, /需求评审通过记录/, /阶段/, /范围/, /排除项/, /追溯/, /原始回复/);
-  assert.match(plan, /缺证、不通过或有条件通过[^。]*重新独立评审/);
+  assertRule(plan, /直接交接/, /引用不可访问/, /补发对应版本原文/, /分段/);
+  assertRule(plan, /仅因交接材料缺失/, /方案和版本未变/, /补齐后/, /原评审员续审/);
+  assertRule(plan, /无法续审/, /缺证、不通过或有条件通过/, /方案修订/, /新实例/, /重新独立评审/);
   assertRule(markdownSection(workflow, '阶段要求'), /不得投票/, /代签/);
   assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
   assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段回到 Plan 复核风险和原选择的适用范围/);
@@ -646,11 +670,14 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(body, /适用项查全、证据充分即结束/);
   assert.match(body, /至少一个[^。]*反例检查边界/);
   assert.match(body, /回报[^。]*失败检索[^。]*不原样重试/);
-  assert.match(body, /交接不全先索取原回复[^。]*缺证[^。]*扩查/);
+  assertRule(body, /原回复/, /引用不可访问/, /错版/, /关键决策/, /不得沿用/, /向主代理索取/);
+  assertRule(body, /无法直接通信/, /最终回复/, /缺口/, /已核项/, /不通过/);
+  assertRule(body, /新增阻断/, /需求或契约/, /反例/, /重新阻断/, /新证据或相关变化/);
+  assertRule(body, /缺证/, /冲突/, /新风险/, /沿影响范围扩查/);
   assert.match(body, /始终只读[^。]*不编辑任何文件[^。]*不做实验[^。]*不派生/);
   assert.match(body, /独立核对[^。]*源码、配置、调用方及测试/);
   assertSharedEvidenceHandoff(body, 'requirements_review_high');
-  assert.match(body, /非共用[^。]*只读检索/);
+  assertRule(body, /分工内/, /非共用/, /自行只读检索/);
   assert.match(body, /增量复评[^。]*原阻断[^。]*变化影响[^。]*独立判定当前版本/);
   assert.match(body, /未参与讨论的开发者[^。]*无需临场猜测关键决策/);
   assert.match(body, /需求正确性[^\n]*误解、遗漏和过度设计/);
@@ -665,6 +692,10 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(await readFile(skillBase, 'utf8'), /本项目、本需求和独立评审任务的原始回复/);
   assert.match(body, /关键文件、函数或类型及其调用方[^。]*拟新增定义/);
   assert.match(body, /配置核对默认值[^。]*实际生效值/);
+  assertRule(body, /核实限制的必要性/, /具体取值依据/, /固定阈值/);
+  assertRule(body, /额外功能/, /防御逻辑/, /重复校验/, /必要性/);
+  assertRule(body, /通过前须消除/, /当前阶段/, /关键歧义/);
+  assertRule(body, /需用户决策/, /选项和代价/, /一次性汇总给主代理/, /由主代理询问用户/);
   assert.match(body, /定量要求[^。]*基线或对照[^。]*测量条件和方法/);
   assert.match(body, /需求追到任务[^。]*预期断言[^。]*反查每项改动/);
   assert.match(body, /首行只写“通过”或“不通过”/);
@@ -1000,7 +1031,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
   assert.match(critique, /默认保留需求未要求改变的行为/);
   assert.match(critique, /每处改动的必要性[^。]*完成需求所必需的改动不算越界/);
   assert.match(critique, /逐条列出越界[^。]*行为影响/);
-  assert.match(critique, /不得凭个人偏好追加设计、抽象或防御要求/);
+  assertRule(critique, /实际差异/, /职责边界/, /额外功能/, /防御逻辑/, /重复校验/, /参数限制/, /具体取值的依据/);
   assert.match(critique, /错误处理和命名[^。]*其他配套改动/);
   assert.match(critique, /修复还须核对边界和原先通过的部分/);
 
@@ -1008,6 +1039,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
   assert.deepEqual(verdict?.split(/[，。；]/u).map(part => part.trim()).filter(Boolean), [
     '命中上表任一条件即阻塞交付', '即使既有行为未变',
     '越界改动未命中上表且未改变既有行为时', '列为裁决项交用户决定去留', '不因此阻塞交付或重复送审',
+    '该裁决项不影响复审通过', '也不授权主动越界',
     '复审者仍须明确本范围是否通过'
   ]);
 });
