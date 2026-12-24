@@ -1782,19 +1782,29 @@ client_home=$home_parent/$(basename -- "$client_home")
 mkdir -p "$client_home"
 assert_path_chain "$client_home" || die "Unsafe $client_label home path: $client_home"
 
-# 只规范合并器管理的表名和 provider 键，其余行原样传递。
+# 只规范合并器管理的表名、provider 和 V2 键，其余行原样传递。
 checked_toml_lines() {
     config_path=$1
     if ! awk '
         function trim(value) { sub(/^[[:space:]]*/, "", value); sub(/[[:space:]]*$/, "", value); return value }
         function fail(message) { printf "%s:%d: unsupported TOML syntax for safe merge: %s\n", FILENAME, FNR, message > "/dev/stderr"; invalid = 1 }
-        function closed(value, position, character, basic, literal, array_depth, inline_depth) {
+        function closed(value, expand, position, character, basic, literal, array_depth, inline_depth, start, field) {
             basic = 0; literal = 0; array_depth = 0; inline_depth = 0
             for (position = 1; position <= length(value); position++) {
                 character = substr(value, position, 1)
                 if (basic) { if (character == "\\") position++; else if (character == "\"") basic = 0; continue }
                 if (literal) { if (character == "\047") literal = 0; continue }
                 if (character == "#") break
+                # 内联表只取第一层的字段边界，嵌套值及字符串原样保留。
+                if (expand && !array_depth) {
+                    if (!inline_depth && character == "{") start = position + 1
+                    if (inline_depth == 1 && (character == "," || character == "}")) {
+                        field = trim(substr(value, start, position - start))
+                        if (field != "") inline_fields[++field_count] = field
+                        start = position + 1
+                        if (character == "}") inline_suffix = substr(value, start)
+                    }
+                }
                 if (substr(value, position, 3) ~ /^("""|\047\047\047)$/) return 0
                 if (character == "\"") basic = 1
                 else if (character == "\047") literal = 1
@@ -1897,10 +1907,22 @@ checked_toml_lines() {
             return 0
         }
         function managed(section, key) {
-            return (section == "root" && key ~ /^(model|model_reasoning_effort|sandbox_mode|approval_policy|approvals_reviewer)$/) || (section == "agents" && key ~ /^(max_threads|max_depth)$/) || (section == "features" && key == "goals")
+            return (section == "root" && key ~ /^(model|model_reasoning_effort|sandbox_mode|approval_policy|approvals_reviewer)$/) || (section == "agents" && key == "max_threads") || (section == "features" && key == "goals")
         }
         function provider_setting(key) { return key ~ /^(request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms)$/ }
         BEGIN { section = "root" }
+        # 仅移除受管的 enabled，合并时从模板填入；其余字段仍留在内联表中。
+        function inline_options(    i, field, pos, options, found) {
+            for (i = 1; i <= field_count; i++) {
+                field = inline_fields[i]
+                pos = assignment_separator(field)
+                if (!pos || !table_header("[" substr(field, 1, pos-1) "]", 1)) fail("invalid inline key")
+                if (parts[1] == "enabled") {
+                    if (depth != 1 || found++ || trim(substr(field, pos+1)) !~ /^(true|false)$/) fail("invalid or repeated inline enabled")
+                } else options = options (options ? ", " : "") field
+            }
+            return "{" options "}" inline_suffix
+        }
         {
             line = trim($0)
             if (line == "" || line ~ /^#/) { print; next }
@@ -1908,15 +1930,22 @@ checked_toml_lines() {
                 opening = (line ~ /^\[\[/) ? 2 : 1
                 if (!table_header(line, opening)) { fail("ambiguous table header"); next }
                 single = depth == 1 && (parts[1] == "agents" || parts[1] == "features")
+                v2 = parts[1] == "features" && parts[2] == "multi_agent_v2"
                 if (managed("root", parts[1]) || (single && opening == 2) ||
-                    (parts[1] != "root" && managed(parts[1], parts[2])) ||
+                    (parts[1] == "agents" && managed("agents", parts[2])) ||
+                    (parts[1] == "features" && parts[2] == "goals") ||
+                    (v2 && ((depth == 2 && opening == 2) || parts[3] == "enabled")) ||
                     (parts[1] == "model_providers" && provider_setting(parts[3]))) {
                     fail("table conflicts with a managed setting"); next
                 }
                 provider = opening == 1 && depth == 2 && parts[1] == "model_providers"
+                if (v2) {
+                    v2_table = 1
+                    if (depth == 2 && v2_header++) fail("repeated multi_agent_v2 table")
+                }
                 section = "other"
-                if (single || provider) {
-                    section = provider ? "model_providers." provider_id : parts[1]
+                if (single || provider || (v2 && depth == 2)) {
+                    section = provider ? "model_providers." provider_id : (v2 ? "features.multi_agent_v2" : parts[1])
                     start = index($0, header)
                     $0 = substr($0, 1, start-1) section substr($0, start+length(header))
                 }
@@ -1926,16 +1955,28 @@ checked_toml_lines() {
             separator = assignment_separator(line)
             if (separator == 0) { fail("unrecognized line"); next }
             key = trim(substr(line, 1, separator - 1)); value = substr(line, separator + 1)
-            if (!closed(value)) { fail("cross-line or unclosed value"); next }
             if (!safe_key(key)) { fail("unsupported key syntax"); next }
             if (section == "root" && (key_identity == "agents" || key_identity == "features")) { fail("key conflicts with a managed table"); next }
             if (managed(section, key_identity) && key != key_identity) { fail("quoted key aliases a managed key"); next }
-            provider_key = provider && provider_setting(key_identity)
-            if ((managed(section, key_identity) || provider_key) && seen[section "/" key_identity]++) fail("repeated managed key")
-            if (provider_key && key != key_identity) print key_identity "=" value
+            v2_key = section == "features" && key_identity == "multi_agent_v2"
+            expand = v2_key && trim(value) ~ /^\{/
+            if (!closed(value, expand)) { fail("cross-line or unclosed value"); next }
+            v2_flag = v2_key || (section == "features.multi_agent_v2" && key_identity == "enabled")
+            if (expand) {
+                if (inline_suffix !~ /^[[:space:]]*(#.*)?$/) fail("unexpected text after inline table")
+                value = inline_options()
+                $0 = key_identity " = " value
+            } else if (v2_flag && trim(value) !~ /^(true|false)[[:space:]]*(#.*)?$/) { fail("expected boolean for " section "." key_identity); next }
+            canonical = v2_flag || (provider && provider_setting(key_identity))
+            if ((managed(section, key_identity) || canonical) && seen[section "/" key_identity]++) fail("repeated managed key")
+            if (canonical && key != key_identity) print key_identity "=" value
             else print
         }
-        END { exit invalid ? 1 : 0 }
+        END {
+            if (v2_table && seen["features/multi_agent_v2"]) fail("multi_agent_v2 is both a setting and a table")
+            if (v2_table && !v2_header) print "[features.multi_agent_v2]"
+            exit invalid ? 1 : 0
+        }
     ' "$config_path"; then
         die "Refusing unsafe TOML merge input: $config_path"
     fi
@@ -1948,11 +1989,16 @@ merge_managed_config() {
         BEGIN {
             current = "root"
             source_section = "root"
+            # 子表可以出现在 [features] 之后，先确认是否应管理子表的 enabled。
+            while ((status = getline line < ARGV[3]) > 0)
+                if (line ~ /^[[:space:]]*\[[[:space:]]*features\.multi_agent_v2[[:space:]]*\]/) v2_table = 1
+            close(ARGV[3])
+            if (status < 0) exit 1
             provider_order[1] = "request_max_retries"; provider_order[2] = "stream_max_retries"
             provider_order[3] = "stream_idle_timeout_ms"; provider_order[4] = "websocket_connect_timeout_ms"
         }
         function managed(section, key) {
-            return (section == "root" && (key == "model" || key == "model_reasoning_effort" || key == "sandbox_mode" || key == "approval_policy" || key == "approvals_reviewer")) || (section == "agents" && (key == "max_threads" || key == "max_depth")) || (section == "features" && key == "goals")
+            return (section == "root" && (key == "model" || key == "model_reasoning_effort" || key == "sandbox_mode" || key == "approval_policy" || key == "approvals_reviewer")) || (section == "agents" && key == "max_threads") || (section == "features" && key ~ /^(goals|multi_agent_v2)$/) || (section == "features.multi_agent_v2" && key == "enabled")
         }
         function unquoted(line, delimiter, position, character, basic, literal) {
             basic = 0; literal = 0
@@ -1978,8 +2024,9 @@ merge_managed_config() {
         }
         function flush_managed(section, key, position, count) {
             if (section == "root") { order[1]="model"; order[2]="model_reasoning_effort"; order[3]="sandbox_mode"; order[4]="approval_policy"; order[5]="approvals_reviewer"; count=5 }
-            else if (section == "agents") { order[1]="max_threads"; order[2]="max_depth"; count=2 }
-            else if (section == "features") { order[1]="goals"; count=1 }
+            else if (section == "agents") { order[1]="max_threads"; count=1 }
+            else if (section == "features") { order[1]="goals"; order[2]="multi_agent_v2"; count=v2_table ? 1 : 2 }
+            else if (section == "features.multi_agent_v2") { order[1]="enabled"; count=1 }
             else return
             for (position=1; position<=count; position++) { key=order[position]; if (!seen[section SUBSEP key]) { print key " = " value[section SUBSEP key]; seen[section SUBSEP key]=1 } }
         }
@@ -1991,7 +2038,16 @@ merge_managed_config() {
         FILENAME == ARGV[1] {
             if ($0 ~ /^[[:space:]]*\[\[/) { source_section="other"; next }
             if ($0 ~ /^[[:space:]]*\[/) { header=table_name($0); source_section=(header=="agents" || header=="features") ? header : "other"; next }
-            if (index($0,"=")>0) { key=substr($0,1,index($0,"=")-1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",key); if (managed(source_section,key)) { value[source_section SUBSEP key]=substr($0,index($0,"=")+1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",value[source_section SUBSEP key]) } }
+            separator = index($0, "=")
+            if (!separator) next
+            key = substr($0, 1, separator-1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+            if (managed(source_section, key)) {
+                setting = substr($0, separator+1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", setting)
+                value[source_section SUBSEP key] = setting
+                if (source_section == "features" && key == "multi_agent_v2") value["features.multi_agent_v2" SUBSEP "enabled"] = setting
+            }
             next
         }
         FILENAME == ARGV[2] {
@@ -2003,14 +2059,21 @@ merge_managed_config() {
             if ($0 ~ /^[[:space:]]*\[/) {
                 flush_managed(current); flush_provider()
                 header=table_name($0)
-                current=(header=="agents" || header=="features") ? header : "other"; in_provider=is_provider_section(header); if (in_provider) provider_found=1; for (provider_key in provider_seen) delete provider_seen[provider_key]; if (current=="agents" || current=="features") present[current]=1; print; next
+                current=(header=="agents" || header=="features" || header=="features.multi_agent_v2") ? header : "other"; in_provider=is_provider_section(header); if (in_provider) provider_found=1; for (provider_key in provider_seen) delete provider_seen[provider_key]; if (current=="agents" || current=="features") present[current]=1; print; next
             }
             if (in_provider && $0 ~ /^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=/) { key=$0; sub(/^[[:space:]]*/,"",key); sub(/[[:space:]]*=.*/,"",key); if (key in provider_value && !provider_seen[key]) { print key " = " provider_value[key] comment($0); provider_seen[key]=1; next } }
+            if (current == "features" && $0 ~ /^[[:space:]]*multi_agent_v2[[:space:]]*=[[:space:]]*\{/) {
+                key = "features" SUBSEP "multi_agent_v2"
+                sub(/^[^{]*\{/, "multi_agent_v2 = {enabled = " value[key] ($0 ~ /^[^{]*\{\}/ ? "" : ", "))
+                seen[key] = 1
+                print; next
+            }
             if (index($0,"=")>0) { key=substr($0,1,index($0,"=")-1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",key); if (managed(current,key) && !seen[current SUBSEP key]) { print key " = " value[current SUBSEP key] comment($0); seen[current SUBSEP key]=1; next } }
             print
         }
         END {
-            required["root" SUBSEP "model"]=1; required["root" SUBSEP "model_reasoning_effort"]=1; required["root" SUBSEP "sandbox_mode"]=1; required["root" SUBSEP "approval_policy"]=1; required["root" SUBSEP "approvals_reviewer"]=1; required["agents" SUBSEP "max_threads"]=1; required["agents" SUBSEP "max_depth"]=1; required["features" SUBSEP "goals"]=1
+            required["root" SUBSEP "model"]=1; required["root" SUBSEP "model_reasoning_effort"]=1; required["root" SUBSEP "sandbox_mode"]=1; required["root" SUBSEP "approval_policy"]=1; required["root" SUBSEP "approvals_reviewer"]=1; required["agents" SUBSEP "max_threads"]=1; required["features" SUBSEP "goals"]=1
+            required["features" SUBSEP "multi_agent_v2"]=1
             for (setting in required) if (!(setting in value)) { print "Missing managed config setting: " setting > "/dev/stderr"; exit 1 }
             for (position=1; position<=4; position++) if (!(provider_order[position] in provider_value)) { print "Missing managed model provider setting: " provider_order[position] > "/dev/stderr"; exit 1 }
             if (!provider_found) print "No [model_providers.<provider-id>] table found in " ARGV[3] "; skipped managed model provider settings." > "/dev/stderr"

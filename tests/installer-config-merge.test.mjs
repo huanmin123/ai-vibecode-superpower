@@ -62,8 +62,51 @@ foreach ($file in Get-ChildItem -Filter *.toml) {
 const python = process.platform === 'win32' ? 'python' : 'python3';
 const hasTomllib = spawnSync(python, ['-c', 'import tomllib'], { windowsHide: true }).status === 0;
 const hasSh = spawnSync('sh', ['-c', 'exit 0'], { windowsHide: true }).status === 0;
+const hasPwsh = process.platform === 'win32' || spawnSync('pwsh', ['--version']).status === 0;
 for (const [platform, merge] of Object.entries(drivers)) {
-  const skip = platform === 'PowerShell' ? process.platform !== 'win32' : !hasSh;
+  const skip = platform === 'PowerShell' ? !hasPwsh : !hasSh;
+  test(platform + ' enables multi-agent V2 without replacing existing feature options', { skip }, async t => {
+    if (!hasTomllib) return t.skip('Python tomllib is unavailable');
+    const cwd = await fixture(t);
+    const cases = [
+      ['', true],
+      ['[features]\nmulti_agent_v2 = false # keep', true],
+      ['[agents]\nmax_depth = 2\n[features]\n"multi_agent_v2" = false # keep', true],
+      ['[features.multi_agent_v2]\n"enabled" = false # keep', { enabled: true }],
+      ['[features]\nmulti_agent_v2 = { enabled = false }', { enabled: true }],
+      ['[features]\nmulti_agent_v2 = { enabled = true, max_concurrent_threads_per_session = 7 }',
+        { enabled: true, max_concurrent_threads_per_session: 7 }],
+      ['[features]\n"multi_agent_v2" = { usage_hint_text = "enabled = false, #", "en\\u0061bled" = false } # note',
+        { enabled: true, usage_hint_text: 'enabled = false, #' }],
+      ['[features]\nmulti_agent_v2 = { message_board_remote = { enabled = false, labels = [1, 2] } }',
+        { enabled: true, message_board_remote: { enabled: false, labels: [1, 2] } }],
+      ['[features]\nmulti_agent_v2 = { message_board_remote.enabled = false, "enabled.custom" = 7 }',
+        { enabled: true, message_board_remote: { enabled: false }, 'enabled.custom': 7 }],
+      ['[features]\n["features" . "multi_agent_v2"]\nenabled = false # keep\nmax_concurrent_threads_per_session = 7',
+        { enabled: true, max_concurrent_threads_per_session: 7 }],
+      ['[features.multi_agent_v2]\ndisable_direct_message = true\n[features]\ngoals = false',
+        { enabled: true, disable_direct_message: true }],
+      ['[features.multi_agent_v2.message_board_remote]', { enabled: true, message_board_remote: {} }],
+    ];
+    for (const [i, [input]] of cases.entries()) await writeFile(path.join(cwd, i + '.toml'), input + '\n');
+    for (let pass = 0; pass < 2; pass++) {
+      merge(cwd);
+      const configs = JSON.parse(run(cwd, python, ['-c',
+        'import json,tomllib,sys; print(json.dumps([tomllib.load(open(p,"rb")) for p in sys.argv[1:]]))',
+        ...cases.map((_, i) => i + '.toml.out')]));
+      for (const [i, [input, expected]] of cases.entries()) {
+        assert.deepEqual(configs[i].features, { goals: true, multi_agent_v2: expected });
+        assert.equal(configs[i].agents.max_depth, input.includes('max_depth') ? 2 : undefined);
+        const output = await readFile(path.join(cwd, i + '.toml.out'), 'utf8');
+        if (input.includes('# keep')) assert.match(output, / = true # keep/);
+        if (input.includes('# note')) assert.match(output, /# note/);
+        const file = path.join(cwd, i + '.toml');
+        if (!pass) await writeFile(file, output);
+        else assert.equal(output, await readFile(file, 'utf8'));
+      }
+    }
+  });
+
   test(platform + ' merges quoted provider tables and preserves comments, nested tables and unrelated values', { skip }, async t => {
     if (!hasTomllib) return t.skip('Python tomllib is unavailable');
     const cwd = await fixture(t);
@@ -111,7 +154,16 @@ websocket_connect_timeout_ms = 0
     const inputs = [
       'agents = { max_depth = 1 }', "'features' = { goals = false }", '"ag\\u0065nts" = {}',
       '[model]', "['sandbox_mode']", '["approval\\u005fpolicy".child]', '[[features]]',
-      '[agents.max_depth]', '[features."goals"]', '[model_providers.demo."request_max_retries"]',
+      '[agents.max_threads]', '[features."goals"]', '[model_providers.demo."request_max_retries"]',
+      '[features]\nmulti_agent_v2 = { enabled = true, "enabled" = false }',
+      '[features]\nmulti_agent_v2 = { enabled.custom = 7 }',
+      '[features]\nmulti_agent_v2 = { "en\\u0061bled" . custom = 7 }',
+      '[features]\nmulti_agent_v2 = false\n"multi_agent_v2" = true',
+      '[features]\nmulti_agent_v2 = { enabled = false }\n[features.multi_agent_v2]',
+      '[features.multi_agent_v2]\nenabled = { custom = 7 }',
+      '[features]\nmulti_agent_v2 = true\n[features.multi_agent_v2]',
+      '[features.multi_agent_v2]\nenabled = false\nenabled = true',
+      '[features.multi_agent_v2.enabled]', '[[features.multi_agent_v2]]',
       '["model_providers" . "demo"]\nstream_max_retries = 1\n"stream_max_retries" = 2',
       'items = [ # ]\n  1\n]', 'text = """abc\ndef"""', '[agents]\n"max_threads" = 1',
     ];

@@ -729,8 +729,8 @@ function Get-TomlTableHeader([string]$Line) {
     throw "Unsupported TOML table header: $Line"
 }
 
-# 只规范合并器管理的表名和 provider 键，其余行原样传递。
-function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
+# 只规范合并器管理的表名、provider 和 V2 键，其余行原样传递。
+function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues = $null) {
     function ConvertFrom-SafeQuotedTomlKey([string]$Key) {
         $KeyLength = $Key.Length
         if ($KeyLength -lt 2) { return $null }
@@ -791,7 +791,7 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
         }
         return -1
     }
-    function Get-TomlValueComment([string]$Value) {
+    function Get-TomlValueComment([string]$Value, $Fields) {
         $basic = $false; $literal = $false; $arrayDepth = 0; $inlineDepth = 0
         for ($i = 0; $i -lt $Value.Length; $i++) {
             $character = $Value[$i]
@@ -804,6 +804,18 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
                 continue
             }
             if ($character -eq '#') { break }
+            # 内联表只取第一层的字段边界，嵌套值及字符串原样保留。
+            if ($null -ne $Fields -and !$arrayDepth) {
+                if (!$inlineDepth -and $character -eq '{') { $start = $i + 1 }
+                if ($inlineDepth -eq 1 -and $character -in ',', '}') {
+                    $field = $Value.Substring($start, $i - $start).Trim()
+                    if ($field) { $Fields.Add($field) }
+                    $start = $i + 1
+                    if ($character -eq '}' -and $Value.Substring($start) -notmatch '^\s*(#.*)?$') {
+                        throw "Unexpected text after TOML inline table in $Path"
+                    }
+                }
+            }
             if (($character -eq '"' -or $character -eq "'") -and $i + 2 -lt $Value.Length -and $Value.Substring($i, 3) -eq ([string]$character * 3)) {
                 throw "Unsupported multiline TOML in $Path"
             }
@@ -820,7 +832,8 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
     }
     # TOML 名称按字符精确匹配，PowerShell 的语言比较会忽略零宽字符。
     $tables = 'agents','features'
-    $agentKeys = 'max_threads','max_depth'
+    $v2Table = $false
+    $v2Header = $false
     $rootKeys = 'model','model_reasoning_effort','sandbox_mode','approval_policy','approvals_reviewer'
     $providerKeys = 'request_max_retries','stream_max_retries','stream_idle_timeout_ms','websocket_connect_timeout_ms'
     $section = 'root'
@@ -836,17 +849,26 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
                 if ($null -ne $quoted) { $quoted.Value } else { $part }
             }
             $single = $table.Parts.Count -eq 1
+            $v2 = 'features'.Equals($first) -and 'multi_agent_v2'.Equals($second)
             if ($rootKeys.Contains($first) -or
                 ($single -and $table.IsArray -and $tables.Contains($first)) -or
-                ('agents'.Equals($first) -and $agentKeys.Contains($second)) -or
+                ('agents'.Equals($first) -and 'max_threads'.Equals($second)) -or
                 ('features'.Equals($first) -and 'goals'.Equals($second)) -or
+                ($v2 -and (($table.Parts.Count -eq 2 -and $table.IsArray) -or 'enabled'.Equals($third))) -or
                 ('model_providers'.Equals($first) -and $providerKeys.Contains($third))) {
                 throw "TOML table conflicts with a managed setting in ${Path}: $line"
             }
             $provider = !$table.IsArray -and 'model_providers'.Equals($first) -and $table.Parts.Count -eq 2
             $section = '__other__'
-            if ($provider -or ($single -and $tables.Contains($first))) {
+            if ($v2) { $v2Table = $true }
+            if ($v2 -and $table.Parts.Count -eq 2) {
+                if ($v2Header) { throw "Repeated TOML table features.multi_agent_v2 in $Path" }
+                $v2Header = $true
+                $section = 'features.multi_agent_v2'
+            } elseif ($provider -or ($single -and $tables.Contains($first))) {
                 $section = if ($provider) { "model_providers.$($table.Parts[1])" } else { $first }
+            }
+            if ($section -ne '__other__') {
                 $start = $line.IndexOf($table.Value, [StringComparison]::Ordinal)
                 $line = $line.Remove($start, $table.Value.Length).Insert($start, $section)
             }
@@ -857,7 +879,6 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
         if ($separator -lt 0) { throw "Unsupported TOML line in ${Path}: $line" }
         $key = $trimmed.Substring(0, $separator).Trim()
         $value = $trimmed.Substring($separator + 1)
-        $comment = Get-TomlValueComment $value
         $keyIdentity = $key
         if ($key -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') {
             $quotedKey = ConvertFrom-SafeQuotedTomlKey $key
@@ -865,11 +886,39 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
             $keyIdentity = $quotedKey.Value
         }
         if ($section -ceq 'root' -and $tables.Contains($keyIdentity)) { throw "TOML key conflicts with a managed table in ${Path}: $key" }
+        $v2Key = $section -ceq 'features' -and 'multi_agent_v2'.Equals($keyIdentity)
+        $inlineV2 = $v2Key -and $value.TrimStart().StartsWith('{')
+        $fields = $null
+        if ($inlineV2) { $fields = [Collections.Generic.List[string]]::new() }
+        $comment = Get-TomlValueComment $value $fields
+        if ($inlineV2) {
+            foreach ($field in $fields.ToArray()) {
+                $pos = Find-TomlAssignmentSeparator $field
+                if ($pos -lt 1) { throw "Invalid inline TOML key in $Path" }
+                $parts = (Get-TomlTableHeader "[$($field.Substring(0, $pos))]").Parts
+                $name = $parts[0]
+                $quoted = ConvertFrom-SafeQuotedTomlKey $name
+                if ($null -ne $quoted) { $name = $quoted.Value }
+                if (!'enabled'.Equals($name)) { continue }
+                if ($parts.Count -ne 1 -or !$seen.Add('features.multi_agent_v2/enabled') -or $field.Substring($pos+1).Trim() -cnotmatch '^(true|false)$') {
+                    throw "Invalid or repeated inline TOML enabled in $Path"
+                }
+                [void]$fields.Remove($field)
+            }
+            if ($null -ne $ManagedValues) {
+                $fields.Insert(0, "enabled = $($ManagedValues.features.multi_agent_v2)")
+                $ManagedValues.features.multi_agent_v2 = '{' + ($fields -join ', ') + '}'
+            }
+        }
         $managed = ($section -ceq 'root' -and $rootKeys.Contains($keyIdentity)) -or
-            ($section -ceq 'agents' -and $agentKeys.Contains($keyIdentity)) -or
+            ($section -ceq 'agents' -and 'max_threads'.Equals($keyIdentity)) -or
             ($section -ceq 'features' -and 'goals'.Equals($keyIdentity))
+        $v2Flag = $v2Key -or ($section -ceq 'features.multi_agent_v2' -and 'enabled'.Equals($keyIdentity))
+        if ($v2Flag -and !$inlineV2 -and $value -cnotmatch '^\s*(true|false)\s*(#.*)?$') {
+            throw "Expected TOML boolean for $section.$keyIdentity in $Path"
+        }
         $providerKey = $provider -and $providerKeys.Contains($keyIdentity)
-        if ($managed -or $providerKey) {
+        if ($managed -or $providerKey -or $v2Flag) {
             if (!$key.Equals($keyIdentity)) {
                 if ($managed) { throw "Quoted TOML key aliases a managed key in $($Path): $section/$key" }
                 $line = "$keyIdentity=$value"
@@ -879,13 +928,15 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null) {
         }
         $line
     }
+    if ($v2Table -and $seen.Contains('features/multi_agent_v2')) { throw "Conflicting TOML setting and table for multi_agent_v2 in $Path" }
+    if ($v2Table -and !$v2Header) { '[features.multi_agent_v2]' }
 }
 
 function Get-ManagedConfigValues([string]$Path) {
     $values = [ordered]@{
         root = [ordered]@{ model = $null; model_reasoning_effort = $null; sandbox_mode = $null; approval_policy = $null; approvals_reviewer = $null }
-        agents = [ordered]@{ max_threads = $null; max_depth = $null }
-        features = [ordered]@{ goals = $null }
+        agents = [ordered]@{ max_threads = $null }
+        features = [ordered]@{ goals = $null; multi_agent_v2 = $null }
     }
     $section = 'root'
     foreach ($line in Get-Content -LiteralPath $Path) {
@@ -919,14 +970,20 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
     $providerValues = Get-ProviderSettings $Provider
     $inputPath = if (Test-Path -LiteralPath $Existing -PathType Leaf) { $Existing } else { $Template }
     $comments = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-    $lines = Read-CheckedTomlLines $inputPath $comments
+    $lines = Read-CheckedTomlLines $inputPath $comments $managed
     $outputLines = [Collections.Generic.List[string]]::new()
     $seen = @{ root = @{}; agents = @{}; features = @{} }
+    # 已有子表时只管理 enabled，保留其余 V2 选项。
+    if ($lines -cmatch '^\s*\[\s*features\.multi_agent_v2\s*\]') {
+        $managed['features.multi_agent_v2'] = [ordered]@{ enabled = $managed.features.multi_agent_v2 }
+        $managed.features.Remove('multi_agent_v2')
+        $seen['features.multi_agent_v2'] = @{}
+    }
     $seenSections = @{}
     $section = 'root'; $providerSection = $false; $providerSeen = @{}; $providerFound = $false
     $flush = {
         param([string]$name)
-        if ($name -eq 'root' -or $name -eq 'agents' -or $name -eq 'features') {
+        if ($managed.Contains($name)) {
             foreach ($key in $managed[$name].Keys) { if (-not $seen[$name].ContainsKey($key)) { $outputLines.Add("$key = $($managed[$name][$key])"); $seen[$name][$key] = $true } }
         }
         if ($providerSection) {
@@ -939,7 +996,7 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
             $table = Get-TomlTableHeader $line
             if ($table.IsArray) { $section = '__array__'; $providerSection = $false; $providerSeen = @{}; $outputLines.Add($line); continue }
             $header = $table.Value
-            $section = if (@('agents','features').Contains($header)) { $header } else { '__other__' }
+            $section = if (@('agents','features','features.multi_agent_v2').Contains($header)) { $header } else { '__other__' }
             if ($section -in @('agents','features')) { $seenSections[$section] = $true }
             $providerSection = $table.Parts.Count -eq 2 -and 'model_providers'.Equals($table.Parts[0])
             if ($providerSection) { $providerFound = $true }
@@ -950,7 +1007,7 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
             $key = $Matches[1]
             if ($providerValues.Keys -ccontains $key) { $outputLines.Add("$key = $($providerValues[$key])" + $comments["$header/$key"]); $providerSeen[$key] = $true; continue }
         }
-        if (($section -eq 'root' -or $section -eq 'agents' -or $section -eq 'features') -and $line -match '^\s*([A-Za-z][A-Za-z0-9_-]*)\s*=') {
+        if ($managed.Contains($section) -and $line -match '^\s*([A-Za-z][A-Za-z0-9_-]*)\s*=') {
             $key = $Matches[1]
             if ($managed[$section].Keys -ccontains $key) { $outputLines.Add("$key = $($managed[$section][$key])" + $comments["$section/$key"]); $seen[$section][$key] = $true; continue }
         }

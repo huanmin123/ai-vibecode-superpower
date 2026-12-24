@@ -1530,8 +1530,9 @@ for (const platform of ['PowerShell', 'POSIX']) {
       assert.equal(output.match(/^\[agents\]/gm)?.length, 1);
       assert.equal(output.match(/^\[features\]/gm)?.length, 1);
       assert.doesNotMatch(output, /^\[["'](?:agents|features)["']\]/m);
-      assert.match(output, /^max_depth = 5$/m);
+      assert.match(output, /^max_depth = 1$/m);
       assert.match(output, /^goals = true$/m);
+      assert.match(output, /^multi_agent_v2 = true$/m);
       const provider = output.split('[model_providers.demo]')[1].split('[custom.')[0];
       assert.doesNotMatch(provider, /^["'](?:request_|stream_)/m);
       assert.match(provider, /^request_max_retries = 120$/m);
@@ -1773,7 +1774,8 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     await assertInstalledGlobalInstructions(codexHome);
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /^model = "gpt-6\.2-sol"/m);
-    assert.match(config, /\[features\]\ngoals = true/);
+    assert.doesNotMatch(config, /^max_depth\s*=/m);
+    assert.match(config, /\[features\]\ngoals = true\nmulti_agent_v2 = true/m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -6,7 +6,7 @@ approvals_reviewer = "auto_review"
 
 [agents]
 max_threads = 1000
-max_depth = 5
 
 [features]
 goals = true
+multi_agent_v2 = true
