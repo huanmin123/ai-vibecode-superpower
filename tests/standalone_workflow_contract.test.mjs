@@ -398,6 +398,29 @@ test('decision requests distinguish supported recommendations from unresolved ch
   assertRule(markdownSection(text, '取证与实施'), /关键依据不足时/, /不作确定性推荐/);
 });
 
+test('reports distinguish overall progress from a finished phase and give relevant next steps', async () => {
+  const rules = markdownSection(await readFile(baseAgents, 'utf8'), '沟通与决策');
+  const checkReport = text => {
+    assertRule(text, /汇报前按用户原始目标和后续调整逐项核实，先说明整体是否完成及本轮成果$/);
+    assertRule(text, /即使本轮已完成，也要主动简述与目标相关的剩余工作、后续阶段或未决问题，给出具体的下一步建议$/);
+    assertRule(text, /受阻时说明原因和解除条件$/);
+    assertRule(text, /无后续事项时不追加建议$/);
+  };
+  checkReport(rules);
+  for (const [from, to] of [
+    ['整体是否完成及本轮成果', '本轮成果'],
+    ['先说明整体是否完成', '无需先说明整体是否完成'],
+    ['即使本轮已完成，也要主动', '仅在本轮未完成时才'],
+    ['给出具体的下一步建议', '无需给出具体的下一步建议'],
+    ['无后续事项时不追加建议', '无后续事项时也要追加建议']
+  ]) {
+    assert.throws(() => checkReport(rules.replace(from, to)), assert.AssertionError, from);
+  }
+  const workflow = await readFile(skillBase, 'utf8');
+  assertRule(markdownSection(workflow, '适用范围'), /交接或压缩上下文时保留整体目标、当前阶段、已完成及剩余事项/);
+  assertRule(workflowStage(workflow, 'Promote'), /交付前对照原始目标、已确认计划和后续安排核对整体进度，按全局规则汇报/);
+});
+
 test('both review stages apply the global evidence rules to reviewers’ own recommendations', async () => {
   const text = await readFile(baseAgents, 'utf8');
   const evidence = markdownSection(text, '取证与实施');
@@ -587,7 +610,6 @@ test('requested post-review stays scoped to the target and preserves stricter ri
   assert.match(scope, /沟通偏好[^。]*不算选级/);
   assert.match(scope, /冲突[^。]*只澄清分歧/);
   assert.doesNotMatch(scope, /用户已指定等级或环节[^。]*不再询问/);
-  assert.match(scope, /已有有效结论[^。]*不重复派发/);
   assert.doesNotMatch(scope, /用户明确要求审核时同样适用/);
 });
 
@@ -664,6 +686,36 @@ test('requirements review survives delegation, recovery, stale approvals and mis
   }
 });
 
+test('review effort follows the user goal and material risks', async () => {
+  const global = await readFile(baseAgents, 'utf8');
+  assertRule(global, /默认省略/, /审核过程/, /技术和验证细节/);
+  assertRule(global, /复杂度增加/, /原始目标/, /必要性/);
+  const workflow = await readFile(skillBase, 'utf8');
+  assertRule(workflow, /待答/, /不得按推荐.*放行/);
+  const common = markdownSection(workflow, '阶段要求').split('### Explore')[0];
+  assertRule(common, /派发前/, /在审或已有有效结论时不重复派发/);
+  assertRule(common, /派发前/, /核实.*全新实例/, /上轮原回复/);
+  assertRule(common, /连续出现新阻断/, /原始目标/, /更简单的方案/);
+  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  assertRule(body, /明显超出/, /先核实.*必要性/);
+  assertRule(body, /实施者可自行决定/, /无需提前定稿/);
+  assertRule(body, /正确性、安全性、可实施性、授权边界或验收/, /实质影响/, /适用项/);
+});
+
+test('new review blockers require a counterexample and escalations require new evidence or changes', async () => {
+  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  const checkEvidence = text => assertRule(text,
+    /^复评新增阻断须指出受影响的需求或契约及具体反例，重新阻断已通过项或将建议升为阻断还须说明新证据或相关变化$/);
+  checkEvidence(body);
+  for (const [from, to] of [
+    ['新增阻断须指出', '新增阻断无需指出'],
+    ['重新阻断已通过项或', ''],
+    ['将建议升为阻断还须说明', '将建议升为阻断无需说明']
+  ]) {
+    assert.throws(() => checkEvidence(body.replace(from, to)), assert.AssertionError, from);
+  }
+});
+
 test('requirements reviewer checks feasibility and traceability without writing or self-approving', async () => {
   const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
   assert.match(body, /升级补审须将已有差异纳入需求评审，不能代替实施后独立复审/);
@@ -677,7 +729,6 @@ test('requirements reviewer checks feasibility and traceability without writing 
   assert.match(body, /回报[^。]*失败检索[^。]*不原样重试/);
   assertRule(body, /原回复/, /引用不可访问/, /错版/, /关键决策/, /不得沿用/, /向主代理索取/);
   assertRule(body, /无法直接通信/, /最终回复/, /缺口/, /已核项/, /不通过/);
-  assertRule(body, /新增阻断/, /需求或契约/, /反例/, /重新阻断/, /新证据或相关变化/);
   assertRule(body, /缺证/, /冲突/, /新风险/, /沿影响范围扩查/);
   assert.match(body, /始终只读[^。]*不编辑任何文件[^。]*不做实验[^。]*不派生/);
   assert.match(body, /独立核对[^。]*源码、配置、调用方及测试/);
@@ -1022,6 +1073,21 @@ test('workflow checks authorization before selecting protected execution', async
   }
 });
 
+test('existing design constraints follow the affected behavior through review', async () => {
+  const rules = markdownSection(await readFile(baseAgents, 'utf8'), '取证与实施');
+  assertRule(rules, /新需求/, /现行设计/, /业务规则/, /明确排除项/);
+  assertRule(rules, /优先.*兼容/, /实现方案.*不构成.*授权/);
+  assertRule(rules, /未获用户明确授权/, /仅暂停受影响部分/, /原规定及出处/, /已知理由/, /冲突/, /影响/, /可选方案/, /用户决定/);
+  assertRule(rules, /不得以.*文档、验收条件或测试预期.*替代授权/);
+  const workflow = await readFile(skillBase, 'utf8');
+  assertRule(workflowStage(workflow, 'Explore'), /直接和间接影响/, /查阅/, /设计文档/, /有效决策/);
+  assertRule(workflowStage(workflow, 'Plan'), /必改与不得改变的行为/, /设计和授权依据/);
+  const work = workflowStage(workflow, 'Work');
+  assertRule(work, /遗漏的约束/, /立即复核/);
+  assertRule(work, /方案与约束冲突/, /停止该部分/, /回到 Plan/);
+  assertRule(workflowStage(workflow, 'Critique'), /独立对照改动前的设计和行为/, /每处改动的必要性及授权依据/);
+});
+
 test('workflow review checks restraint, impact, proportion and companion changes', async () => {
   const text = await readFile(skillBase, 'utf8');
   const plan = workflowStage(text, 'Plan');
@@ -1034,7 +1100,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
     assert.ok(dispatch.includes(required), `missing review input: ${required}`);
   }
   assert.match(critique, /默认保留需求未要求改变的行为/);
-  assert.match(critique, /每处改动的必要性[^。]*完成需求所必需的改动不算越界/);
+  assert.match(critique, /授权范围内的必要实现调整不算越界/);
   assert.match(critique, /逐条列出越界[^。]*行为影响/);
   assertRule(critique, /实际差异/, /职责边界/, /额外功能/, /防御逻辑/, /重复校验/, /参数限制/, /具体取值的依据/);
   assert.match(critique, /错误处理和命名[^。]*其他配套改动/);
@@ -1056,7 +1122,7 @@ function assertReviewBlockers(table) {
   const expected = new Map([
     ['需求', ['遗漏必需行为', '违反验收条件', '或缺少必要的验证证据']],
     ['安全', ['违反本次适用的安全要求（用户确认不能豁免）', '或本次改动引入或加剧了安全风险且能指出可核实的触发路径和具体后果（仅排除用户知情后明确接受的部分）']],
-    ['范围', ['越界改变既有行为', '包括新增校验拒绝此前能成功的正常请求']],
+    ['范围', ['未经用户明确授权改变现行设计', '或越界改变既有行为', '包括新增校验拒绝此前能成功的正常请求']],
     ['影响', ['破坏调用方或消费者', '无需求依据却修改、删除或跳过既有测试', '或经过改动代码的既有功能缺少验证证据']],
     ['实现', ['改动放错层或模块', '或无理由重复已有能力']],
     ['配套', ['未按项目要求同步配套文档或契约']],
@@ -1084,6 +1150,7 @@ test('workflow blocker conditions stay attached to their verdict across reorderi
     ['用户确认不能豁免', '用户确认即可豁免'],
     ['仅排除用户知情后明确接受的部分', '用户同意方案即排除全部风险'],
     ['可核实的触发路径和具体后果', '假想风险'],
+    ['未经用户明确授权改变现行设计', '未经用户明确授权改变现行设计且行为已变'],
     ['越界改变既有行为', '越界改变既有行为通常不阻塞交付'],
     ['越界改变既有行为', '越界改变既有行为之外的改动'],
     ['正常请求', '正常请求时可予通过'],
