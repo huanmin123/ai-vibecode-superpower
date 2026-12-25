@@ -203,9 +203,9 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 | 预设 | 目标宿主 | 单组角色数 | 模型与职责 |
 | --- | --- | ---: | --- |
-| [`gpt`](presets/gpt/preset.toml) | Codex | 11 | Sol 搜索取证、Astra 写入各用 low、medium、high 三档。Astra 另设两个需求评审角色和三个实施后审核角色。无需本地绑定 |
-| [`glm`](presets/glm/preset.toml) | ZCode | 8 | GLM-5.3-Flash 承担取证、预审和写入。常规写入默认 high，复杂或受保护写入使用 max。GLM-5.4 承担需求评审和独立复审 |
-| [`ds`](presets/ds/preset.toml) | ZCode | 8 | 共用 `ds_flash`。取证与预审、需求评审、写入、独立复审各两档。常规写入和复审默认 high，复杂写入、深度复审和终审使用 max |
+| [`gpt`](presets/gpt/preset.toml) | Codex | 12 | Sol 搜索取证、Astra 写入各用 low、medium、high 三档。Astra 另设两个需求评审角色、一个复审修复角色和三个只读审核角色。无需本地绑定 |
+| [`glm`](presets/glm/preset.toml) | ZCode | 9 | GLM-5.3-Flash 承担取证、预审和写入。常规写入默认 high，复杂或受保护写入使用 max。GLM-5.4 承担需求评审、复审与修复、独立验收 |
+| [`ds`](presets/ds/preset.toml) | ZCode | 9 | 共用 `ds_flash`。取证与预审、需求评审、写入、只读复审各两档，另设一个复审修复角色。常规写入和复审默认 high，复杂写入、深度复审和终审使用 max |
 
 每个内置预设只含表中宿主小节。新增模型方案时添加 `presets/<name>/` 并[更新 manifest](#manifest)，在预设描述中列出所需绑定键。若只增加同一逻辑模型的 provider，按[变体规则](#多-provider-变体)更新本地绑定即可。
 
@@ -213,7 +213,7 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 三个内置预设的常规和深度需求评审员均使用[同一份评审标准](bodies/requirements_review_high.md)。同一角色的独立实例可分担不同范围，各自只对所审范围给出结论。分工、证据交接、汇总与增量复评见[工作流](../skills/orchestrate-model-workflow/SKILL.md#阶段要求)。
 
-- ZCode 的专职需求评审员仅开放 [`Read`、`Glob`、`Grep`、`WebFetch` 和 `WebSearch`](https://zcode.z.ai/cn/docs/subagents)。其他内置只读角色可通过默认工具运行只读检索命令。DS 的写入与复审由独立角色承担，只有写入角色继承宿主工具。
+- ZCode 的专职需求评审员仅开放 [`Read`、`Glob`、`Grep`、`WebFetch` 和 `WebSearch`](https://zcode.z.ai/cn/docs/subagents)。其他内置只读角色可通过默认工具运行只读检索命令。只有写入角色和实施后复审与修复角色继承宿主工具。
 - Codex 的只读角色声明 `read-only`，检索受父会话实际权限约束。两端的职责声明都不能单独证明工具隔离，见[翻译规则](#翻译规则)。
 
 外部预设应提供可匹配的专职只读需求评审员。[工作流](../skills/orchestrate-model-workflow/SKILL.md#适用范围)要求独立需求评审时，缺少有效通过结论不得实施。多组安装时若当前模型缺少所需评审员，需补齐该模型的专职角色或选用可匹配的预设。

@@ -1,6 +1,9 @@
 ds/roles/requirements_review_high.md
 glm/roles/requirements_review_high.md
 gpt/roles/requirements_review_high.md
+ds/roles/review_fix.md
+glm/roles/review_fix.md
+gpt/roles/review_fix.md
 ds/roles/flash_low.md
 glm/roles/flash_low.md
 ds/roles/review_high.md

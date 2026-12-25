@@ -1,7 +1,7 @@
-# GLM 预设：ZCode 8 角色绑定 GLM-5.3-Flash / GLM-5.4。
+# GLM 预设：ZCode 9 角色绑定 GLM-5.3-Flash / GLM-5.4。
 # ZCode 的 providerId/modelId 随账号与套餐变化，预设只写 local:<key>；
 # 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
-description = "GLM 预设：ZCode 8 角色绑定 GLM-5.3-Flash / GLM-5.4。"
+description = "GLM 预设：ZCode 9 角色绑定 GLM-5.3-Flash / GLM-5.4。"
 
 [zcode]
 model = "local:glm_flash"
@@ -52,7 +52,7 @@ model = "local:glm_main"
 id = "requirements_review_max"
 name = "glm_5.4_requirements_review_max"
 body = "requirements_review_high.md"
-description = "深度档专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
+description = "深度档与实质争议裁决专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
 effort = "max"
 readonly = true
 tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
@@ -60,9 +60,18 @@ color = "purple"
 model = "local:glm_main"
 
 [[zcode.role]]
+id = "review_fix"
+name = "glm_5.4_review_fix"
+description = "实施后复审与修复，独立查验并自行修复授权内的阻断项。"
+effort = "deep"
+readonly = false
+color = "green"
+model = "local:glm_main"
+
+[[zcode.role]]
 id = "review_high"
 name = "glm_5.4_high"
-description = "只读有界技术定案与常规复审（审核主力）。"
+description = "只读有界技术定案、常规复审与修复后验收。"
 effort = "deep"
 readonly = true
 color = "purple"
