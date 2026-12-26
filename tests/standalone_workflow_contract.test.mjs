@@ -1270,6 +1270,12 @@ test('PowerShell examples select one executable when PATH contains multiple copi
   assert.equal(result.code, 0, result.stderr);
 });
 
+test('SSH follows the remote platform and scopes POSIX syntax to the Windows example', async () => {
+  const text = await readFile(path.join(systemDocsDir, 'ssh.md'), 'utf8');
+  assertRule(markdownSection(text, '连接与认证'), /远端/, /操作系统|平台/, /Shell/);
+  assertRule(markdownSection(text, 'Windows 跨系统示例'), /本地.*PowerShell 7/, /远端.*Linux/, /macOS/, /POSIX Shell/);
+});
+
 test('Windows SSH and SCP examples inherit the port unless explicitly set', async () => {
   const template = await readFile(path.join(systemDocsDir, 'ssh.md'), 'utf8');
   const commands = [...template.matchAll(/```powershell\r?\n([\s\S]*?)```/g)].map((match) => match[1]).join('\n');
@@ -1286,6 +1292,37 @@ test('Windows SSH and SCP examples inherit the port unless explicitly set', asyn
   assert.doesNotMatch(commands.replace(guard[0], ''), /['"]-[pP]['"]/);
   assert.match(commands, /& \$sshPath @sshOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
   assert.match(commands, /& \$scpPath @scpOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
+});
+
+test('PowerShell ripgrep verification reports a path only after a successful launch', { skip: process.platform !== 'win32' }, async t => {
+  const text = await readFile(ripgrepDoc, 'utf8');
+  const example = markdownSection(text, '复验').match(/```powershell\r?\n([\s\S]*?)```/)?.[1];
+  assert.ok(example);
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'rg-check-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = path.join(root, 'rg.exe');
+  const verify = () => runResult('pwsh.exe', ['-NoProfile', '-Command', [
+    "$ErrorView = 'NormalView'",
+    '& $env:ComSpec /d /c exit 0',
+    '$env:Path = $PWD.Path',
+    example,
+  ].join('\n')], { cwd: root });
+
+  const missing = await verify();
+  assert.match(missing.stderr, /CommandNotFoundException/);
+  assert.notEqual(missing.code, 0, missing.stderr);
+  assert.equal(missing.stdout.trim(), '');
+
+  await writeFile(executable, '');
+  const broken = await verify();
+  assert.match(broken.stderr, /ResourceUnavailable|ApplicationFailedException/);
+  assert.notEqual(broken.code, 0, broken.stderr);
+  assert.equal(broken.stdout.trim(), '');
+
+  await cp(process.execPath, executable);
+  const success = await verify();
+  assert.equal(success.code, 0, success.stderr);
+  assert.deepEqual(success.stdout.trim().split(/\r?\n/), [process.version, executable]);
 });
 
 test('ripgrep install examples surface failures before the next command', async () => {

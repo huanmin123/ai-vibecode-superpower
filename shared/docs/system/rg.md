@@ -23,6 +23,7 @@
 Windows 用 PowerShell 核对实际解析的程序。
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $rgPath = @(Get-Command rg.exe -CommandType Application -ErrorAction Stop)[0].Source
 & $rgPath --version
 if ($LASTEXITCODE -ne 0) { throw "rg 版本检查失败，退出码 $LASTEXITCODE" }

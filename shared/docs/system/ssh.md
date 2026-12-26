@@ -6,7 +6,7 @@
 - 选项放在目标前。指定端口时 `ssh` 用 `-p`，`scp`、`sftp` 和 Plink 用 `-P`。OpenSSH 私钥用 `-i`，跳板用 `-J`。
 - 首次连接或主机密钥变化时，按用户的信任策略从可信渠道核对实际主机、端口和指纹。`ssh-keyscan` 只能取得候选公钥。身份不明时停止，写入或替换 `known_hosts` 条目须获授权。
 - OpenSSH 自动连接启用 `StrictHostKeyChecking=yes`。使用已配置密钥时加 `BatchMode=yes` 避免等待交互。失败时保留错误，不自动改用密码，也不用模拟输入确认主机密钥。
-- 远端语法按 [Linux](linux.md) 或 [macOS](macos.md) 处理。复杂逻辑用已授权的脚本或项目入口，避免多层转义。
+- 按远端实际使用的操作系统和 Shell 构造命令。复杂逻辑用已授权的脚本或项目入口，避免多层转义。
 
 ## 仅有密码时
 
@@ -18,7 +18,7 @@
 
 ## Windows 跨系统示例
 
-在 [PowerShell 7](windows.md) 中替换目标，用已核实的主机密钥和现有密钥认证。仅在用户指定端口时将 `$null` 改为端口号。公共参数与所选操作在同一次调用中执行。
+以下示例从本地 [PowerShell 7](windows.md) 连接远端 [Linux](linux.md) 或 [macOS](macos.md) 的 POSIX Shell。替换目标，用已核实的主机密钥和现有密钥认证。仅在用户指定端口时将 `$null` 改为端口号。公共参数与所选操作在同一次调用中执行。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
