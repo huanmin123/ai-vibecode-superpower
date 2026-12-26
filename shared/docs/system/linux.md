@@ -1,37 +1,6 @@
 # Linux
 
-## 识别环境
-
-首次在主机执行且环境未知时检查一次：
-
-```sh
-uname -srm
-test -r /etc/os-release && sed -n '1,20p' /etc/os-release
-printf 'login_shell=%s\nargv0=%s\n' "$SHELL" "$0"
-command -v apt-get || command -v dnf || command -v pacman || command -v apk || command -v zypper || true
-```
-
-- 以 `/etc/os-release` 的 `ID`/`ID_LIKE` 选择匹配的包管理器；命令存在不等于发行版、权限、仓库或网络都可用。需要安装时先核对这些条件，再选择一组命令，不无证据地轮流尝试多套。
-- `$SHELL` 是登录 Shell，`$0` 是当前调用的 `argv0`，不保证等于解释器路径。
-- 不假定 `/bin/sh` 是 Bash；需要 Bash 特性时显式调用 `bash`。
-- 二进制资产必须匹配 `uname -m` 返回的架构。
-- 沿用系统已有工具和项目入口；只有当前命令确实不可用且替代路径有证据时，才安装或切换工具。
-
-## `rg`
-
-用 `command -v rg && rg --version` 核对路径和版本。确认缺失或不可执行后，见 [ripgrep 安装](rg.md#linux)。
-
-## 进程、端口与服务
-
-```sh
-# 先为当前任务设置实际端口和 PID；以下变量名只是占位符。
-ss -ltnp "sport = :$port"
-ps -p "$pid" -o pid=,ppid=,user=,args=
-```
-
-- 查看 systemd 服务使用 `systemctl status "$unit" --no-pager`（先设置实际 `$unit`）；启动、停止或重启默认使用项目既定入口，用户已明确指定系统服务时按其授权执行。
-- 长驻任务默认使用项目已有 systemd、容器或进程管理配置；若用户明确授权其他入口，记录实际范围并验证与任务相关的监听或健康结果。
-
-## 常用工具链
-
-- Docker：需要 Docker 时再运行 `docker version` 判断 daemon 是否可用；默认只操作当前项目资源，用户已明确授权其他资源时核对目标后执行。
+- 环境未知且影响操作时，用 `/etc/os-release` 的 `ID`、`ID_LIKE` 和 `uname -m` 确定发行版与架构。安装前核实权限、仓库和网络，只使用匹配的包管理器。
+- `$SHELL` 是登录 Shell，`$0` 不保证是解释器路径。不能假定 `/bin/sh` 是 Bash，需要 Bash 特性时显式调用。
+- 用 `ss -ltnp "sport = :$port"` 定位监听者，`ps -p "$pid" -o pid=,ppid=,user=,args=` 核对身份。权限不足时保留未知项。
+- 按项目约定管理 systemd 或容器服务。用 `systemctl status "$unit" --no-pager` 查状态，使用 Docker 前用 `docker version` 确认服务端可用。只操作获准的项目资源。

@@ -1,38 +1,51 @@
-# SSH 连接与认证规则
+# SSH 与文件传输
 
-## 先确定连接参数
+## 连接与认证
 
-只使用用户指定的参数和客户端已有配置。参数齐备时给出一条可执行命令，保留原始错误。在 Windows 上用 PowerShell 7 调用 OpenSSH 见[跨系统操作示例](跨系统操作示例.md)。
+- 只使用用户指定的参数和已有配置。给出别名时沿用别名。未指定的账号、端口、私钥、代理和跳板交给客户端解析，不能补默认端口 22 覆盖 [OpenSSH 配置](https://man.openbsd.org/ssh_config.5)。
+- 选项放在目标前。指定端口时 `ssh` 用 `-p`，`scp`、`sftp` 和 Plink 用 `-P`。OpenSSH 私钥用 `-i`，跳板用 `-J`。
+- 首次连接或主机密钥变化时，按用户的信任策略从可信渠道核对实际主机、端口和指纹。`ssh-keyscan` 只能取得候选公钥。身份不明时停止，写入或替换 `known_hosts` 条目须获授权。
+- OpenSSH 自动连接启用 `StrictHostKeyChecking=yes`。使用已配置密钥时加 `BatchMode=yes` 避免等待交互。失败时保留错误，不自动改用密码，也不用模拟输入确认主机密钥。
+- 远端语法按 [Linux](linux.md) 或 [macOS](macos.md) 处理。复杂逻辑用已授权的脚本或项目入口，避免多层转义。
 
-- 只给主机别名时用 `ssh host-alias`，指定账号时用 `ssh user@host`。未指定的端口、密钥、代理、跳板和账号交给客户端解析。命令行参数优先于 [OpenSSH 配置](https://man.openbsd.org/ssh_config.5)，不要补默认端口 22。
-- 选项写在目标前。只有用户指定相应参数时才添加下表选项，路径按本地 Shell 引用。
+## 仅有密码时
 
-| 参数 | OpenSSH | Plink |
-| --- | --- | --- |
-| 端口 | `ssh -p 端口`，`scp` 和 `sftp` 用 `-P 端口` | `-P 端口` |
-| 私钥 | `-i 密钥路径` | `-i 密钥路径`，先核对格式 |
-| 跳板 | `-J user@jumphost:port`，未指定端口时省略 `:port` | `-proxycmd "plink -batch -nc %host:%port user@jumphost"`，跳板本身也须能非交互登录 |
+密码不得出现在命令行、回复或日志中。缺少非交互凭据时说明限制，不自动生成或推送密钥。
 
-## 避免等待交互
+- macOS/Linux 已通过授权渠道设置 `SSHPASS` 时，可用 `sshpass -e ssh -o StrictHostKeyChecking=yes user@host 远端命令`，不用 `sshpass -p`。
+- Windows 使用 Plink 前核对实际主机、端口、账号和密钥格式，它不读取 OpenSSH 配置。已有获准使用的受限密码文件和核实过的指纹时，用 `plink.exe -batch -pwfile "密码文件路径" -hostkey "SHA256:已核实的指纹" user@host "远端命令"`。不用 `-pw`。
+- 缺少 Plink 时，经用户同意用已有包管理器安装 PuTTY，或从[官方目录](https://the.earth.li/~sgtatham/putty/latest/)下载匹配架构的程序到用户目录，使用前核对同版本 `sha256sums`。无法验证或摘要不符时停止。用 `Get-Command plink.exe -All` 和 `plink.exe -V` 复验。未加入 `PATH` 时用完整路径，不擅自写入系统目录。
 
-优先使用用户指定的密钥或已配置的认证方式。需要检查 OpenSSH 能否免交互执行时用 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes host-alias 远端命令`。检查失败时保留错误，不自动改用密码。禁止用 `echo y`、模拟键盘或等待人工确认来推进自动任务。
+## Windows 跨系统示例
 
-首次连接或主机密钥变化时，按用户的信任策略核对身份。[ssh-keyscan](https://man.openbsd.org/ssh-keyscan.1) 只能获取候选公钥，用 `ssh-keygen -lf 公钥文件` 算出的指纹仍须与可信渠道提供的值核对。
+在 [PowerShell 7](windows.md) 中替换目标，用已核实的主机密钥和现有密钥认证。仅在用户指定端口时将 `$null` 改为端口号。公共参数与所选操作在同一次调用中执行。
 
-OpenSSH 按公钥核验时，确认实际主机名和端口对应的 `known_hosts` 条目使用已核实的密钥，自动连接加 `-o StrictHostKeyChecking=yes`。新增或替换条目须有写入授权。无法确认身份时停止并说明缺口。
+```powershell
+$ErrorActionPreference = 'Stop'
+$target = 'host-alias'
+$port = $null
+$commonOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes')
+$sshOptions = $commonOptions + @('-o', 'ConnectTimeout=10')
+$scpOptions = $commonOptions
+if ($null -ne $port) {
+  $sshOptions += @('-p', "$port")
+  $scpOptions += @('-P', "$port")
+}
+```
 
-用户只提供密码时，不在命令行、回复或日志中写出密码。
+核对远端环境时，用单引号保留远端变量。
 
-- **macOS/Linux**　已通过授权渠道设置 `SSHPASS` 时，用 `sshpass -e ssh -o StrictHostKeyChecking=yes user@host 远端命令`。不用 `sshpass -p`。缺少 `sshpass` 时说明无法自动输入密码。
-- **Windows**　优先使用 Plink，不使用 `sshpass`。先用 `Get-Command plink.exe -All` 定位程序。Plink 不读取 OpenSSH 配置，切换前核对实际主机、端口和账号。已有获准使用的受限密码文件和核实过的指纹时，用 `plink.exe -batch -pwfile "密码文件路径" -hostkey "SHA256:已核实的指纹" user@host "远端命令"`。`-hostkey` 指定本次预期密钥，不自动缓存。`-pw` 会暴露命令行密码，见 [PuTTY 参数说明](https://the.earth.li/~sgtatham/putty/latest/htmldoc/Chapter3.html)。
+```powershell
+$sshPath = @(Get-Command ssh.exe -CommandType Application -ErrorAction Stop)[0].Source
+& $sshPath @sshOptions '--' $target 'uname -srm && printf "%s\n" "$SHELL" "$0"'
+if ($LASTEXITCODE -ne 0) { throw "SSH 检查失败，退出码 $LASTEXITCODE" }
+```
 
-缺少非交互凭据时说明限制。可提供原生 `ssh` 命令供用户手动登录，并注明密码提示会阻塞自动执行。用户也可选择配置密钥登录，不自动生成或推送密钥。
+上传前确认写入授权、目标目录和同名文件处理方式，替换示例路径。完成后核对目标文件大小或摘要。
 
-## Windows 缺少 Plink 时
-
-先说明 Plink 是 PuTTY 的命令行工具。用户同意安装后，按顺序选第一个可用分支。
-
-1. 优先用已有的 `winget`、`choco` 或 `scoop` 安装 PuTTY。winget 包 ID 为 `PuTTY.PuTTY`。
-2. 没有包管理器时，从 [PuTTY 官方发布目录](https://the.earth.li/~sgtatham/putty/latest/)选择对应架构的 `plink.exe`，用 `Invoke-WebRequest -OutFile` 保存到 `$env:LOCALAPPDATA\Programs\PuTTY\plink.exe`。使用前以 `Get-FileHash -Algorithm SHA256` 核对同一版本 `sha256sums` 中对应架构的摘要。摘要不符时停止，无法取得可核对摘要时说明风险。
-
-安装后用 `Get-Command plink.exe -All` 和 `plink.exe -V` 核对路径与版本。尚未加入 `PATH` 时用完整路径，持久修改用户 `PATH` 须在授权范围内。只有明确要求系统级安装且已确认管理员权限时，才可复制到 `C:\Windows\System32\`。
+```powershell
+$scpPath = @(Get-Command scp.exe -CommandType Application -ErrorAction Stop)[0].Source
+$localFile = (Resolve-Path -LiteralPath 'D:\build\package.zip').Path
+& $scpPath @scpOptions '--' $localFile "${target}:/tmp/package.zip"
+if ($LASTEXITCODE -ne 0) { throw "SCP 上传失败，退出码 $LASTEXITCODE" }
+```

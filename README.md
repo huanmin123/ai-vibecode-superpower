@@ -15,7 +15,7 @@
 
 在仓库根目录，按客户端和平台选择一条命令。Windows 使用 PowerShell 7，macOS 和 Linux 使用 `sh`。
 
-- 两个客户端运行时都需要 `rg`（ripgrep）。安装器不检查这项依赖，可用 `rg --version` 核对，缺失时见[安装说明](shared/docs/system/rg.md)。
+- 日常文本搜索优先用 `rg`（ripgrep），也可使用已有工具。`agent-toolchain` 的 POSIX 脚本执行 `configure` 时需要 `rg`，缺失时见[安装说明](shared/docs/system/rg.md)。
 - 安装器会先备份再替换全局 `AGENTS.md`、`docs/` 和受管角色、技能。安装前请核对这些位置的自定义内容。安装失败时会尝试从本次备份恢复。
 - 如仍使用本项目的旧版 Codex 插件，请先自行卸载。当前安装器不迁移或清理旧版插件、技能、缓存或状态。
 - 旧版 `review` 已更名为 `implementation-review`。升级后若仍看到旧入口，确认 `skills/review/` 来自本项目并保留自定义内容后，可将该目录移到 `skills/` 之外。

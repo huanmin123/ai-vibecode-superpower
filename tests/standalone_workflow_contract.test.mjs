@@ -18,7 +18,8 @@ const presetManifest = path.join(repository, 'shared', 'roles', 'presets.sha256'
 const presetGptRoles = path.join(presetsRoot, 'gpt', 'roles');
 const posixInstaller = path.join(repository, 'install.sh');
 const powerInstaller = path.join(repository, 'install.ps1');
-const ripgrepDoc = path.join(repository, 'shared', 'docs', 'system', 'rg.md');
+const systemDocsDir = path.join(repository, 'shared', 'docs', 'system');
+const ripgrepDoc = path.join(systemDocsDir, 'rg.md');
 const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
 const zcodePosixInstaller = path.join(repository, 'install.sh');
 const reviewFixNames = {
@@ -131,7 +132,15 @@ async function assertInstalledGlobalInstructions(home) {
   assert.match(agents, /orchestrate-model-workflow/);
   assert.match(host, /\(system\/README\.md\)/);
   assert.doesNotMatch(host, /首次[^。\n]*终端/);
-  const system = await readFile(path.join(home, 'docs', 'system', 'README.md'), 'utf8');
+  const installedDocs = path.join(home, 'docs', 'system');
+  const docs = await readdir(systemDocsDir);
+  assert.deepEqual((await readdir(installedDocs)).sort(), docs.sort());
+  for (const name of docs) {
+    const installed = await readFile(path.join(installedDocs, name), 'utf8');
+    const original = await readFile(path.join(systemDocsDir, name), 'utf8');
+    assert.equal(installed.replaceAll('\r\n', '\n'), original.replaceAll('\r\n', '\n'), name);
+  }
+  const system = await readFile(path.join(installedDocs, 'README.md'), 'utf8');
   assert.match(system, /通用命令约定/);
   assert.match(system, /`rg`[^。]*`1`[^。]*无匹配[^。]*大于 `1`[^。]*错误/);
   assert.match(system, /`rg --version`[^。]*成功退出/);
@@ -361,8 +370,8 @@ async function assertZcodeSkillsPreserved(zcodeHome) {
 
 test('global behavior rules do not hard-code obsolete host tool protocols', async () => {
   const text = await readFile(baseAgents, 'utf8');
-  assert.match(text, /命令行文本搜索必须使用 `rg`/);
-  assert.match(text, /无命令权限的只读角色[^。]*只读工具[^。]*检索文本/);
+  assertRule(text, /文本搜索优先用 `rg`/, /缺失或无命令权限/, /可用已有的检索工具/);
+  assert.doesNotMatch(text, /搜索必须使用 `rg`/);
   assert.doesNotMatch(text, /^## 工具调用契约$/m);
   for (const obsolete of [
     'functions.wait', 'functions.exec', 'collaboration.wait_agent',
@@ -382,6 +391,7 @@ test('global instructions route commands and reviews on demand without relaxing 
   assert.match(text, /结构化配置[^。]*解析器/);
   assert.match(text, /写文件[^。]*编码[^。]*换行[^。]*文件权限/);
   assert.match(text, /退出码[^。]*区分[^。]*无匹配[^。]*失败/);
+  assertRule(text, /检查退出码/, /保留原始错误/);
   assert.doesNotMatch(text, /首次[^。\n]*(?:执行系统命令|调用终端)/);
   assert.match(text, /远程操作[^。]*<GLOBAL_HOME>\/docs\/system\/README\.md/);
   assert.match(text, /终端[^。]*<GLOBAL_HOME>\/docs\/README\.md/);
@@ -433,7 +443,7 @@ test('brief reports distinguish overall progress from a finished phase and limit
     assert.throws(() => checkReport(rules.replace(from, to)), assert.AssertionError, from);
   }
   const workflow = await readFile(skillBase, 'utf8');
-  assertRule(markdownSection(workflow, '协作边界'), /交接或压缩上下文时保留整体目标、当前阶段、已完成及剩余事项/);
+  assertRule(markdownSection(workflow, '协作边界'), /压缩上下文/, /保留整体目标/, /当前阶段/, /已完成及剩余事项/);
 });
 
 test('global evidence rules apply to recommendations, changes and reviews', async () => {
@@ -473,6 +483,7 @@ test('standalone workflow skill has the four behavior stages and no obsolete pro
   assertRule(scope, /简单查询/, /主代理直接完成/);
   assert.match(scope, /复杂的只读调查也可分工/);
   const stageSection = markdownSection(text, '阶段要求');
+  assertRule(stageSection, /只执行/, /当前任务适用的阶段/);
   const stages = Array.from(stageSection.matchAll(/^### (.+?)\s*$/gm), (match) => match[1]);
   assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Promote']);
   for (const forbidden of [
@@ -567,11 +578,13 @@ test('implementation review preserves evidence across requested rechecks', async
   assert.match(skill, /被审版本、范围、结论、证据和未验证项/);
 });
 
-test('handoff preserves evidence and limits without adding review gates', async () => {
+test('dispatch shares task context while takeover and recovery preserve progress and evidence', async () => {
   const workflow = await readFile(skillBase, 'utf8');
-  assertRule(workflow, /交接或压缩上下文/, /用户授权与限制及出处/);
-  assertRule(workflow, /先核原证/, /沉默/, /超时/, /预选项/, /工具审批/, /扩大范围/);
-  assertRule(workflow, /交接涵盖/, /未提交变更/, /验证结果和缺口/);
+  const coordination = markdownSection(workflow, '协作边界');
+  assertRule(coordination, /普通派发/, /只交接.*所需/, /目标/, /范围/, /授权限制和依据/, /按需引用/);
+  assertRule(coordination, /任务接管/, /异常恢复/, /压缩上下文/, /当前阶段/, /已完成及剩余事项/, /用户授权与限制及出处/);
+  assertRule(coordination, /任务接管/, /分工/, /适用规则/, /未提交变更/, /证据位置/, /验证结果和缺口/);
+  assertRule(coordination, /接管或恢复/, /先核原证/, /沉默/, /超时/, /预选项/, /工具审批/, /扩大范围/);
   assertRule(workflow, /检索失败/, /原始错误/, /已查范围/, /不能当作无匹配/);
   assertRule(workflow, /版本、环境和覆盖范围相符/, /原始结果可核/, /复用验证/);
   assertRule(workflowStage(workflow, 'Work'), /主代理/, /实施、派发、接手或返工前/, /核对操作授权与限制/, /传递授权边界和依据/);
@@ -607,6 +620,7 @@ function assertWriteGate(body, label) {
 function assertFixAuthorization(body, label) {
   assert.match(body, /修复前.*用户明确的修复授权、范围和限制/, label);
   assert.match(body, /只自行修复已核实且获准的阻断项/, label);
+  assertRule(body, /需受保护执行/, /停下相关写入/, /报主代理/);
   assert.match(body, /不验收自己的改动/, label);
 }
 
@@ -830,10 +844,12 @@ test('implementation review is read-only unless the user also requests repair', 
   const review = await readSkill('implementation-review');
   assertRule(review, /默认只读/, /保留原件/, /报告后结束/);
   assert.match(review, /用户明确限定的人数、环节和只读要求优先/);
-  assertRule(review, /明确修复授权/, /复审与修复角色/, /授权范围内/, /已核实的阻断项/);
+  assertRule(review, /仅在获得明确修复授权/, /授权范围内/, /已核实的阻断项/, /验证/);
   assertRule(review, /主代理只协调/, /即使回退也不得接手修复或代签/);
-  assertRule(review, /已获修复授权/, /只读角色发现阻断/, /原始证据/, /原修复者续修/);
+  assertRule(review, /常规复审/, /已获修复授权/, /首轮直接派/, /未参与原实施/, /复审与修复实例/, /独立核查/, /普通修复/);
+  assertRule(review, /已获修复授权/, /只读角色发现阻断/, /普通修复/, /原始证据/, /原修复者续修/);
   assertRule(review, /尚无修复者/, /未参与原实施/, /复审与修复实例/);
+  assertRule(review, /需受保护执行/, /主代理确认相关写入已停止/, /Work 补齐执行条件/, /复用有效结论和证据/, /只将该操作.*保护执行职责/);
   assertRule(review, /原实例无法续任/, /确认原任务停止/, /错误与恢复/, /改派/);
   assertRule(review, /修复前结论/, /实际差异/, /验证证据/, /不得自签/);
   assertRule(review, /仅在用户要求复评/, /审核包含修复验收/, /未参与写入的全新只读实例/);
@@ -1147,7 +1163,8 @@ test('ds preset distinguishes implementation, review and repair, and read-only a
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
   }
   const highBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_high.md'), 'utf8');
-  for (const id of ['review_fix', ...Object.keys(reviewRoles.ds)]) assert.ok(highBody.includes('{{role:' + id + '}}'));
+  assertRule(highBody, /最高取证档/, /写入或范围外决策交回主代理/);
+  assert.doesNotMatch(highBody, /\{\{role:review_|ds_4\.1_flash_review_/);
   const lowBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_low.md'), 'utf8');
   assert.ok(lowBody.includes('{{role:flash_high}}'));
   assert.doesNotMatch(presetText, /ds_4\.1_flash_max/);
@@ -1190,11 +1207,46 @@ test('POSIX installer has no compatibility or legacy-removal surface', async () 
   assert.match(text, /source_model_provider_settings=/);
 });
 
+test('system index links the platform guides and preserves shell and process boundaries', async () => {
+  const index = await readFile(path.join(systemDocsDir, 'README.md'), 'utf8');
+  const links = [...index.matchAll(/\]\(([^)#]+\.md)\)/g)].map(match => match[1]).sort();
+  assert.deepEqual(links, ['linux.md', 'macos.md', 'rg.md', 'ssh.md', 'windows.md']);
+  assert.deepEqual((await readdir(systemDocsDir)).sort(), ['README.md', ...links]);
+  assertRule(index, /只停止本任务启动/, /核对命令行/);
+  const windows = await readFile(path.join(systemDocsDir, 'windows.md'), 'utf8');
+  assertRule(markdownSection(windows, '默认环境'), /267/, /Test-Path -LiteralPath/, /工作目录/);
+  assertRule(windows, /Shell 边界/, /只转换一次路径/, /\/c\//, /\/mnt\/c\//);
+  assertRule(windows, /原生程序/, /立即检查/, /\$LASTEXITCODE/);
+});
+
+test('PowerShell examples select one executable when PATH contains multiple copies', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'command-paths-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = ['first', 'second'].map(dir => path.join(root, dir));
+  const tools = ['rg', 'ssh', 'scp'];
+  for (const dir of dirs) {
+    await mkdir(dir);
+    for (const tool of tools) await writeFile(path.join(dir, tool + '.exe'), '');
+  }
+  const docs = await Promise.all(['rg.md', 'ssh.md'].map(name => readFile(path.join(systemDocsDir, name), 'utf8')));
+  // Exercise just the path lookups, never the upload, network or installation commands.
+  const lookups = docs.join('\n').match(/^\$(?:rg|ssh|scp)Path = @?\(Get-Command [a-zA-Z. -]+\)(?:\[\d+\])?\.Source$/gm);
+  assert.equal(lookups?.length, tools.length);
+  const result = await runResult('pwsh.exe', ['-NoProfile', '-Command', [
+    "$ErrorActionPreference = 'Stop'",
+    '$env:Path = $env:TEST_PATHS',
+    ...lookups,
+    ...tools.map(tool => `if ($${tool}Path -isnot [string] -or $${tool}Path -ne (Join-Path $env:FIRST_DIR '${tool}.exe')) { throw '${tool}' }`),
+  ].join('\n')], { env: { ...process.env, TEST_PATHS: dirs.join(path.delimiter), FIRST_DIR: dirs[0] } });
+  assert.equal(result.code, 0, result.stderr);
+});
+
 test('Windows SSH and SCP examples inherit the port unless explicitly set', async () => {
-  const template = await readFile(path.join(path.dirname(ripgrepDoc), '跨系统操作示例.md'), 'utf8');
+  const template = await readFile(path.join(systemDocsDir, 'ssh.md'), 'utf8');
   const commands = [...template.matchAll(/```powershell\r?\n([\s\S]*?)```/g)].map((match) => match[1]).join('\n');
   assert.match(commands, /^\$port = \$null\b/m);
   assert.match(commands, /^\$commonOptions = .*'StrictHostKeyChecking=yes'/m);
+  assert.match(commands, /^\$commonOptions = .*'BatchMode=yes'/m);
   for (const client of ['ssh', 'scp']) {
     assert.ok(commands.includes('$' + client + 'Options = $commonOptions'));
   }
@@ -1203,39 +1255,33 @@ test('Windows SSH and SCP examples inherit the port unless explicitly set', asyn
   assert.match(guard[1], /\$sshOptions \+= @\('-p', "\$port"\)/);
   assert.match(guard[1], /\$scpOptions \+= @\('-P', "\$port"\)/);
   assert.doesNotMatch(commands.replace(guard[0], ''), /['"]-[pP]['"]/);
-  assert.match(commands, /& \$sshPath @sshOptions /);
-  assert.match(commands, /& \$scpPath @scpOptions /);
+  assert.match(commands, /& \$sshPath @sshOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
+  assert.match(commands, /& \$scpPath @scpOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
 });
 
 test('ripgrep install examples surface failures before the next command', async () => {
   const text = await readFile(ripgrepDoc, 'utf8');
-  const windows = markdownSection(text, 'Windows');
-  assert.match(windows, /& \$rgPath --version\s+if \(\$LASTEXITCODE -ne 0\) \{ throw /);
-  assert.match(markdownSection(text, 'macOS'), /brew install ripgrep && rg --version && command -v rg/);
-  for (const platform of ['macOS', 'Linux']) {
-    const section = markdownSection(text, platform);
-    assert.match(section, /set -eu\s+release_url=\$\(curl [^\n]+\)\s+version=/);
-    assert.doesNotMatch(section, /\$expected_hash，/, 'a full-width comma can extend the variable name in sh');
-  }
+  const packages = markdownSection(text, '使用包管理器');
+  assertRule(packages, /安装失败即停/, /不能.*覆盖失败/);
+  assert.match(packages, /brew install ripgrep && rg --version && command -v rg/);
+  assert.match(packages, /apt-get update && sudo apt-get install -y ripgrep && rg --version && command -v rg/);
+  assert.match(markdownSection(text, '复验'), /& \$rgPath --version\s+if \(\$LASTEXITCODE -ne 0\) \{ throw /);
+  const download = markdownSection(text, '直接下载');
+  assertRule(download, /逐步检查退出码/, /解析版本前先确认请求成功/);
+  assert.match(download, /下载失败即停/);
+  assert.doesNotMatch(text, /\$\(basename[^\n]*\$\(curl|\$expected_hash，/);
 });
 
-test('direct ripgrep release examples verify SHA-256 before extraction', async () => {
-  const text = await readFile(ripgrepDoc, 'utf8');
-  const windows = text.slice(text.indexOf('## Windows'), text.indexOf('## macOS'));
-  const macos = text.slice(text.indexOf('## macOS'), text.indexOf('## Linux'));
-  const linux = text.slice(text.indexOf('## Linux'));
-  const assertBefore = (section, required, extraction) => {
-    const requiredIndex = section.indexOf(required);
-    const extractionIndex = section.indexOf(extraction);
-    assert.notEqual(requiredIndex, -1, `missing checksum step: ${required}`);
-    assert.notEqual(extractionIndex, -1, `missing extraction step: ${extraction}`);
-    assert.ok(requiredIndex < extractionIndex, `${required} must run before ${extraction}`);
-  };
-  assertBefore(windows, '$checksumAsset = "$asset.sha256"', 'Expand-Archive');
-  assertBefore(windows, 'Get-FileHash', 'Expand-Archive');
-  assertBefore(macos, 'shasum -a 256', 'tar -xzf');
-  assertBefore(linux, 'sha256sum', 'tar -xzf');
-  assertBefore(linux, 'shasum', 'tar -xzf');
+test('direct ripgrep releases require a matching SHA-256 before extraction on every platform', async () => {
+  const download = markdownSection(await readFile(ripgrepDoc, 'utf8'), '直接下载');
+  assertRule(download, /同一版本/, /压缩包/, /\.sha256/);
+  assertRule(download, /完整包名/, /64 位十六进制 SHA-256/);
+  assertRule(download, /校验工具不可用/, /摘要缺失/, /格式无效/, /不一致时停止/);
+  const [checks] = download.split(/解压|Expand-Archive|tar -x/);
+  assert.match(checks, /仅校验一致后才$/);
+  assert.match(checks, /Windows .*Get-FileHash .*?-Algorithm SHA256/);
+  assert.match(checks, /macOS .*shasum -a 256/);
+  assert.match(checks, /Linux .*sha256sum .*shasum -a 256/);
 });
 
 test('shared instruction and skill bases are host-agnostic', async () => {
@@ -1919,10 +1965,6 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     }
     const docsReadme = await readFile(path.join(zcodeHome, 'docs', 'README.md'), 'utf8');
     assert.match(docsReadme, /ZCode 全局参考文档/);
-    const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
-    for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
-      assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
-    }
     await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
     await assertZcodeSkillsPreserved(zcodeHome);
     const cliConfig = await readFile(path.join(zcodeHome, 'cli', 'config.json'), 'utf8');
@@ -1969,10 +2011,6 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
     for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
-    }
-    const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
-    for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
-      assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
     }
     assert.equal(await readFile(path.join(zcodeHome, 'config.toml'), 'utf8').then(() => true, () => false), false);
   } finally {
@@ -2159,7 +2197,8 @@ test('POSIX zcode installer expands provider variants and routes skill by model'
       assert.match(variant, /（model: provider-b\/deepseek-v4\.1-flash）/, `variant description annotation missing: ${role}_b`);
     }
     assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_low_b.md'), 'utf8'), /ds_4\.1_flash_high_b/);
-    assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_high_b.md'), 'utf8'), /ds_4\.1_flash_review_max_b/);
+    assert.doesNotMatch(await readFile(path.join(agentsDir, 'ds_4.1_flash_high_b.md'), 'utf8'), /ds_4\.1_flash_review_/);
+    assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_review_high_b.md'), 'utf8'), /ds_4\.1_flash_review_max_b/);
     const skill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(skill, /- `ds_4\.1_flash_low`：只读常规取证与实施后预审。（group: default）（model: provider-a\/deepseek-v4\.1-flash）/);
     assert.match(skill, /- `ds_4\.1_flash_low_b`：只读常规取证与实施后预审。（group: b）（model: provider-b\/deepseek-v4\.1-flash）/);
