@@ -237,7 +237,7 @@ async function assertReviewerTier(home, preset, model, suffix, annotated, skill,
   for (const [id, base] of Object.entries({ ...reviewRoles[preset], ...preReviewRoles[preset] })) {
     const peer = `${base}${suffix}.${codex ? 'toml' : 'md'}`;
     const rendered = await readFile(path.join(home, 'agents', path.dirname(file), peer), 'utf8');
-    if (id in preReviewRoles[preset]) assertPreReviewScope(rendered, peer);
+    if (id in preReviewRoles[preset]) assertPreReviewScope(rendered, preset, id, peer);
     else assertReviewScope(rendered, id, peer);
   }
   for (const base of writeRoles[preset]) {
@@ -1060,16 +1060,19 @@ function assertReviewScope(body, id, label) {
   if (id.endsWith('_max')) assertRule(body, /全局终审/, /独立核验/, /完整指定范围/);
 }
 
-function assertPreReviewScope(body, label) {
+function assertPreReviewScope(body, preset, id, label) {
   assert.match(body, /复用有效证据[^。]*只补分配的缺口[^。]*查清即停/, label);
   assert.match(body, /误派(?:正式|独立)复审或终审[^。]*增量复评[^。]*交回主代理[^。]*不出具通过结论/, label);
+  if (preset === 'ds' && id === 'flash_high') {
+    assertRule(body, /误派正式复审或终审/, /交回主代理另派符合职责的全新实例/, /不出具通过结论/);
+  }
 }
 
 test('pre-review roles return misrouted review requests without signing off', async () => {
   for (const [preset, roles] of Object.entries(preReviewRoles)) {
     for (const id of Object.keys(roles)) {
       const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
-      assertPreReviewScope(body, `${preset}/${id}`);
+      assertPreReviewScope(body, preset, id, `${preset}/${id}`);
     }
   }
 });
@@ -1217,6 +1220,32 @@ test('system index links the platform guides and preserves shell and process bou
   assertRule(markdownSection(windows, '默认环境'), /267/, /Test-Path -LiteralPath/, /工作目录/);
   assertRule(windows, /Shell 边界/, /只转换一次路径/, /\/c\//, /\/mnt\/c\//);
   assertRule(windows, /原生程序/, /立即检查/, /\$LASTEXITCODE/);
+});
+
+test('PowerShell git status example distinguishes launch failure, nonzero exit and success', { skip: process.platform !== 'win32' }, async () => {
+  const windows = await readFile(path.join(systemDocsDir, 'windows.md'), 'utf8');
+  const example = markdownSection(windows, 'PowerShell 调用').match(/```powershell\r?\n([\s\S]*?)```/)?.[1];
+  assert.ok(example);
+  const runExample = setup => runResult('pwsh.exe', ['-NoProfile', '-Command', [
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    "$ErrorView = 'NormalView'",
+    '& $env:ComSpec /d /c exit 0',
+    setup,
+    example,
+  ].join('\n')], { cwd: repository, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+
+  const missing = await runExample("$env:Path = ''");
+  assert.match(missing.stderr, /CommandNotFoundException/);
+  assert.match(missing.stderr, /git\.exe/);
+  assert.notEqual(missing.code, 0, missing.stderr);
+
+  const failed = await runExample("$env:GIT_DIR = 'shared/docs/system/windows.md'");
+  assert.notEqual(failed.code, 0);
+  assert.match(failed.stderr, /git status 失败，退出码 128/);
+
+  const success = await runExample('');
+  assert.equal(success.code, 0, success.stderr);
+  assert.ok(success.stdout.trimEnd().split(/\r?\n/).length <= 10);
 });
 
 test('PowerShell examples select one executable when PATH contains multiple copies', { skip: process.platform !== 'win32' }, async t => {

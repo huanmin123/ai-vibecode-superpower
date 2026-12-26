@@ -12,6 +12,7 @@
 - 原生程序返回后立即检查 `$LASTEXITCODE`。需要筛选输出时先完整捕获，直接接 `Select-Object -First` 可能提前关闭管道。
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $output = @(& git.exe status --short)
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "git status 失败，退出码 $exitCode" }
