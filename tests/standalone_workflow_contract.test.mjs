@@ -166,10 +166,9 @@ async function assertInstalledWorkflowRoles(home, preset, model, { suffix = '', 
   const instructions = await readFile(path.join(home, 'AGENTS.md'), 'utf8');
   assert.match(instructions, /仅在用户明确要求时启动代码或产物复审/);
   assert.doesNotMatch(instructions, legacyGate, preset);
-  const reviewDir = path.join(home, 'skills', 'review');
-  for (const file of ['SKILL.md', 'references/implementation.md']) {
-    const actual = await readFile(path.join(reviewDir, file), 'utf8');
-    const expected = await readFile(path.join(repository, 'shared', 'skills', 'review', file), 'utf8');
+  for (const file of ['requirements-review/SKILL.md', 'implementation-review/SKILL.md', 'implementation-review/references/implementation.md']) {
+    const actual = await readFile(path.join(home, 'skills', file), 'utf8');
+    const expected = await readFile(path.join(repository, 'shared', 'skills', file), 'utf8');
     assert.equal(actual.replaceAll('\r\n', '\n'), expected.replaceAll('\r\n', '\n'), file);
   }
   for (const id of ['review_high', preset === 'gpt' ? 'review_xhigh' : 'review_max']) {
@@ -271,8 +270,8 @@ async function seedModelBindings(home, overrides = {}) {
   await writeFile(path.join(dir, 'model-bindings.toml'), lines.join('\n') + '\n');
 }
 
-const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'review', 'deep-dive-review', 'test-strategy', 'security-audit'];
-const readImplementationChecklist = () => readFile(path.join(repository, 'shared', 'skills', 'review', 'references', 'implementation.md'), 'utf8');
+const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'requirements-review', 'implementation-review', 'deep-dive-review', 'test-strategy', 'security-audit'];
+const readImplementationChecklist = () => readFile(path.join(repository, 'shared', 'skills', 'implementation-review', 'references', 'implementation.md'), 'utf8');
 const readSkill = name => readFile(path.join(repository, 'shared', 'skills', name, 'SKILL.md'), 'utf8');
 
 async function assertTlcAssets(skillDir) {
@@ -514,18 +513,36 @@ test('review skills require explicit requests and are registered for both client
   const global = await readFile(baseAgents, 'utf8');
   const ps = await readFile(powerInstaller, 'utf8');
   const sh = await readFile(posixInstaller, 'utf8');
-  for (const name of ['review', 'deep-dive-review', 'security-audit']) {
+  assert.doesNotMatch(ps, /Name = 'review'/);
+  assert.doesNotMatch(sh, /\sreview:shared/);
+  assert.doesNotMatch(global, /`review`/);
+  for (const name of ['requirements-review', 'implementation-review', 'deep-dive-review', 'security-audit']) {
     const skill = await readSkill(name);
-    assert.ok(global.includes('`' + name + '`'));
+    assert.equal(global.includes('`' + name + '`'), name !== 'requirements-review', name);
+    assert.equal(skill.match(/^name: (.+)$/m)?.[1], name);
     assert.match(skill, /^description: .*用户(?:明确|显式)要求/m);
     assert.equal(ps.split("Name = '" + name + "'").length - 1, 2);
     assert.equal(sh.split(' ' + name + ':shared').length - 1, 2);
   }
 });
 
+test('requirements review stays opt-in and document edits require separate authorization', async () => {
+  const skill = await readSkill('requirements-review');
+  assert.doesNotMatch(skill, /orchestrate-model-workflow|implementation-review|deep-dive-review|requirements_review_/);
+  for (const other of sharedSkillNames.filter(name => name !== 'requirements-review')) {
+    assert.doesNotMatch(await readSkill(other), /requirements-review/, other);
+  }
+  assertRule(skill, /用户明确要求/, /开发需求/, /技术方案/, /实施计划/);
+  assertRule(skill, /常规审核/, /一个/, /未参与编写/, /独立实例/);
+  assertRule(skill, /仅在用户明确要求深度审核/, /两个/, /独立实例并行/, /同一版本/);
+  assertRule(skill, /默认只读/, /对话/);
+  assertRule(skill, /用户明确要求/, /修改或完善文档/, /指定文档/, /已核实/);
+  assertRule(skill, /不自动复审/, /代码实施/);
+});
+
 test('ordinary review stays separate from multi-round investigations', async () => {
   const description = async name => (await readSkill(name)).match(/^description: (.+)$/m)?.[1];
-  const ordinary = await description('review');
+  const ordinary = await description('implementation-review');
   const deep = await description('deep-dive-review');
   assertRule(ordinary, /用户明确要求/, /代码/, /变更/, /实施产物/, /深度复审/, /上线前复审/);
   assertRule(deep, /仅在用户明确要求/, /多轮深挖/, /穷尽排查/);
@@ -535,9 +552,8 @@ test('ordinary review stays separate from multi-round investigations', async () 
   }
 });
 
-test('review only covers implementation and preserves evidence across requested rechecks', async () => {
-  const skill = await readSkill('review');
-  assert.match(skill, /^name: review$/m);
+test('implementation review preserves evidence across requested rechecks', async () => {
+  const skill = await readSkill('implementation-review');
   assert.doesNotMatch(skill, legacyGate);
   assertRule(skill, /未参与写入的独立实例/, /用户原话与澄清/, /被审版本/, /未提交变更/, /原始证据位置/);
   assertRule(skill, /交接/, /上轮结论/, /证据/, /修订差异/);
@@ -578,7 +594,7 @@ test('a wait timeout does not transfer ownership and late counterevidence still 
   assert.match(recovery, /只采信现任负责人的结论[^。]*迟到回复[^。]*反证[^。]*按新证据处理/);
 });
 
-const legacyGate = /需求评审|评审需求|前审|requirements[-_]review|免审|轻量审核|正常审核|生效等级|选级|强制底线|升级补审|评审通过记录|首轮双评|Critique/;
+const legacyGate = /需求评审|需求审核|评审需求|前审|requirements[-_]review|免审|轻量审核|正常审核|生效等级|选级|强制底线|升级补审|评审通过记录|首轮双评|Critique/;
 
 function assertWriteGate(body, label) {
   assert.doesNotMatch(body, legacyGate, label);
@@ -626,7 +642,7 @@ test('the presets and delivery templates omit requirements review', async () => 
   assert.match(template, /代码依据[^。\n]*关键定义、函数及其调用方/);
   const deepDive = await readFile(path.join(repository, 'shared', 'skills', 'deep-dive-review', 'SKILL.md'), 'utf8');
   assert.match(deepDive, /修复或写入项目测试[^。]*核对操作授权/);
-  assert.match(deepDive, /普通复审按 `review` 处理/);
+  assert.match(deepDive, /普通复审按 `implementation-review` 处理/);
   assert.doesNotMatch(deepDive, /独立需求评审|通过评审的范围/);
 });
 
@@ -811,7 +827,7 @@ test('shared workflow skill stays free of host-specific sources', async () => {
 });
 
 test('implementation review is read-only unless the user also requests repair', async () => {
-  const review = await readSkill('review');
+  const review = await readSkill('implementation-review');
   assertRule(review, /默认只读/, /保留原件/, /报告后结束/);
   assert.match(review, /用户明确限定的人数、环节和只读要求优先/);
   assertRule(review, /明确修复授权/, /复审与修复角色/, /授权范围内/, /已核实的阻断项/);
@@ -916,7 +932,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
   const plan = workflowStage(text, 'Plan');
   const critique = await readImplementationChecklist();
   assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
-  const dispatch = (await readSkill('review')).split(/\r?\n\r?\n/).find(p => p.includes('未参与写入的独立实例'));
+  const dispatch = (await readSkill('implementation-review')).split(/\r?\n\r?\n/).find(p => p.includes('未参与写入的独立实例'));
   assert.ok(dispatch, 'missing independent review dispatch');
   for (const required of ['授权', '用户原话', '验收条件', '环境与场景', '变更边界', '本次核查范围', '](references/implementation.md)',
     '版本', '当前 diff 或产物', '验证记录']) {
@@ -1022,7 +1038,7 @@ function assertReviewScope(body, id, label) {
   assert.doesNotMatch(body, legacyGate, label);
   assertRule(body, /始终只读/, /禁止写入/, /改变外部状态/);
   assert.match(body, /禁止[^。]*派生子代理|不得[^。]*转交给子代理/, label);
-  assertRule(body, /`review`/, /实施检查清单/, /专项核查.*对应协议/);
+  assertRule(body, /`implementation-review`/, /实施检查清单/, /专项核查.*对应协议/);
   assertRule(body, /缺少.*清单/, /协议/, /范围不明/, /交回主代理/);
   assert.doesNotMatch(body, /范围不明则完整核查/, label);
   if (id.endsWith('_max')) assertRule(body, /全局终审/, /独立核验/, /完整指定范围/);
@@ -1397,10 +1413,14 @@ for (const platform of ['PowerShell', 'POSIX']) {
       const original = 'model_reasoning_effort = "ultra"\r\nsandbox_mode = "read-only"\r\n[model_providers.local]\r\nrequest_max_retries = 2\r\n';
       await writeFile(config, original);
       await writeFile(path.join(target, 'AGENTS.md'), 'previous rules');
+      const customReview = path.join(target, 'skills', 'review');
+      await mkdir(customReview, { recursive: true });
+      await writeFile(path.join(customReview, 'SKILL.md'), 'custom review');
       const result = await install(null, windows ? '-SkipConfig' : '--skip-config');
       assert.equal(result.code, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /Skipping Codex config\.toml/);
       assert.equal(await readFile(config, 'utf8'), original);
+      assert.equal(await readFile(path.join(customReview, 'SKILL.md'), 'utf8'), 'custom review');
       const backups = path.join(target, 'backups');
       const [backup] = await readdir(backups);
       assert.equal(await readFile(path.join(backups, backup, 'AGENTS.md'), 'utf8'), 'previous rules');
@@ -1942,6 +1962,7 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
       'zcode install must not ship codex skill assets'
     );
     await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
+    assert.ok(!(await readdir(path.join(zcodeHome, 'skills'))).includes('review'));
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
     assert.deepEqual(agentFiles.sort(), glmRoleNames.map((role) => `${role}.md`).sort());
     await assertInstalledWorkflowRoles(zcodeHome, 'glm', testModelBindings.glm_main);

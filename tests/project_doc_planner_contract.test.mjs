@@ -67,7 +67,7 @@ test('lightweight delivery and conditional baseline remain distinct', async () =
   assertGuidance(standards, /test.*复用.*dev/, /已有/, /无需.*新建目录或脚本/, /禁止使用生产或共享开发数据/);
   assertGuidance(skill, /低风险任务/, /diff/, /验证结果/);
   assert.match(skill, /交给开发者独立执行的需求、设计或计划应写清目标、范围和验收条件/);
-  assert.doesNotMatch([skill, architecture, plan].join('\n'), /`review`|需求评审|被审版本/);
+  assert.doesNotMatch([skill, architecture, plan].join('\n'), /`review`|(?:requirements|implementation)-review|需求评审|需求审核|被审版本/);
   assertGuidance(architecture, /稳定行为变化/, /先更新.*契约/, /再实施/);
   assert.match(architecture, /交给开发者独立执行的计划应明确目标与约束/);
   assertGuidance(standards, /低风险/, /不改变稳定契约/, /可用简短计划/, /独立计划/, /逐项追溯/, /计划模板/);

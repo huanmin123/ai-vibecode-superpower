@@ -329,7 +329,7 @@ case "$client" in
         source_config=$script_dir/codex-global-config/config.toml
         source_model_provider_settings=$script_dir/codex-global-config/model-provider-settings.toml
         skill_assets_dir=$script_dir/codex-global-config/skill-assets
-        skill_specs='agent-toolchain:shared project-doc-planner:shared review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         if [ "$skip_config" -eq 0 ]; then has_config=1; fi
         ;;
     zcode)
@@ -344,7 +344,7 @@ case "$client" in
         source_instructions=$script_dir/shared/global-instructions.md
         source_docs=$script_dir/zcode-global-config/docs
         skill_assets_dir=
-        skill_specs='agent-toolchain:shared project-doc-planner:shared review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         ;;
 esac
 

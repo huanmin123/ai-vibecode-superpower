@@ -215,7 +215,7 @@ ZCode 内置只读角色可运行只读检索命令，写入和复审修复角�
 
 ## 运行时路由约定
 
-派发时按工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)核对已安装的清单和角色文件。取证和预审只能提供证据。正式复审、终审分别核对职责、独立性和实际覆盖版本，见[交付要求](../skills/review/SKILL.md#复评与交付)。
+派发时按工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)核对已安装的清单和角色文件。取证和预审只能提供证据。正式复审、终审分别核对职责、独立性和实际覆盖版本，见[交付要求](../skills/implementation-review/SKILL.md#复评与交付)。
 
 例如，多组安装 `glm` 时，若会话的完整模型标识只匹配 b 组，且该组的 Flash 和 Main 归属同一 `providerId`，则两种会话都能用 b 组的 Flash 取证、实施，用 b 组的 Main 评审。组名不能证明 provider 身份。不同逻辑键可能使同一完整标识出现在多个组，这时不能自动选组。只安装 b 组时没有标注，仍按职责选择。
 

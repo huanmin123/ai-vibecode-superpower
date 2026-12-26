@@ -1,9 +1,9 @@
 ---
-name: review
-description: 仅在用户明确要求复审代码、变更或实施产物时使用，包括深度复审和上线前复审。明确要求多轮深挖或穷尽排查时用 deep-dive-review。
+name: implementation-review
+description: 仅在用户明确要求复审已有代码、实际变更或实施产物时使用，包括深度复审和上线前复审。明确要求多轮深挖或穷尽排查时用 deep-dive-review。
 ---
 
-# 代码与产物复审
+# 实施结果复审
 
 默认只读，保留原件，报告后结束。用户明确限定的人数、环节和只读要求优先。
 
