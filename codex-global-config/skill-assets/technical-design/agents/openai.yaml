@@ -1,0 +1,6 @@
+interface:
+  display_name: "技术设计与选型"
+  short_description: "结合项目现状选择技术方案，权衡实现成本、业务正确性和长期维护"
+  default_prompt: "使用 $technical-design 结合现有项目设计实现方案，说明关键取舍、失败处理和验证方式，先讨论不改代码。"
+policy:
+  allow_implicit_invocation: true

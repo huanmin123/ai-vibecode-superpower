@@ -1,13 +1,13 @@
 ---
 name: deep-dive-review
-description: 仅在用户明确要求对已实现的功能、模块或变更集做多轮深挖或穷尽排查时使用。默认 report-only。
+description: 仅在用户明确要求对已实现的功能、模块或变更集做多轮深挖或穷尽排查时使用。穷尽安全审计走安全专项。默认 report-only。
 ---
 
 # 深挖复审
 
 ## 准入前提
 
-确认审查对象、可读基线和项目契约，核对范围与授权。用户显式发起即采用 report-only，只有用户明确同意 A 类即修权才进入 fix 模式。普通复审按 `implementation-review` 处理。
+核对审查对象、可读基线、项目契约、范围与授权。用户显式发起即采用 report-only，只有用户明确同意 A 类即修权才进入 fix 模式。普通复审按 `implementation-review` 处理。
 
 ## 交互与授权模型
 

@@ -1,11 +1,11 @@
 ---
 name: security-audit
-description: 仅在用户明确要求安全审计时，按授权范围审查项目、变更、配置、供应链或部署环境的安全性，报告可核实的结论、覆盖与缺口。不用于普通开发、升级或渗透测试。
+description: 仅在用户明确要求安全审计时使用，覆盖项目、变更、配置、供应链或部署环境。穷尽安全审计用高保证模式，同一目标不叠加普通复审或通用深挖。不用于普通开发、升级或渗透测试。
 ---
 
 # 安全审计
 
-从攻击者视角核对实际控制和影响。交付可复核的结论、覆盖台账和未验证项。零确认只说明在已覆盖范围内未确认漏洞。
+从攻击者视角核对实际控制和影响。按目标、层和深度选读参考中的适用章节，覆盖全部约定检查项。零确认只说明在已覆盖范围内未确认漏洞。
 
 ## 定位与边界
 
@@ -26,7 +26,7 @@ description: 仅在用户明确要求安全审计时，按授权范围审查项�
 1. 按[入口与边界](references/recon.md)核实技术栈、身份、资产和已有控制，结合[攻击者画像](references/attacker-mindset.md)记录合法能力、目标及攻击路径。优先核实高影响路径。清单外的新机制也要记入约定范围内的覆盖台账。
 2. 按[取证与证伪规则](references/review-loop.md)核实条件、预期控制、实际行为和影响，主动查找反证。工具匹配只作线索。发现高危项及时报告，说明证据缺口，不夸大风险。
 3. 代码证据核对当前 ref 的 `file:line`。非代码标注授权资源、身份、时间及相关命令和输出定位。跨层结论分别标注来源和等级（E1 仓库、E2 部署产物、E3 只读运行访问、E4 文档访谈），区分已观察事实和假设。
-4. **外部核实与时效性**。按[核实规则](references/external-research.md)和[权威来源](references/sources.md)核对版本默认值、公告、修复版本与适用性，不凭记忆。仅引用本次打开的来源，记录版本、检索日期和依据。无法核实的标 `unverified`。依赖公告本身不能证明本项目受影响。
+4. **外部核实与时效性**。涉及版本默认值、公告、修复版本等外部事实时，按[核实规则](references/external-research.md)查[权威来源](references/sources.md)并核对适用性，不凭记忆。仅引用本次打开的来源，记录版本、检索日期和依据。无法核实的标 `unverified`。依赖公告本身不能证明本项目受影响。
 
 并行时只交接各自范围、相关证据和授权边界。取证与外部检索只提交候选和依据。由未参与该项取证的实例逐条复核拟确认项，可串行。验证前后候选 ID 必须一致，新线索另记。单实例逐项自查并披露独立性缺失，拒绝或不可用时保留原始原因。
 
@@ -42,4 +42,4 @@ description: 仅在用户明确要求安全审计时，按授权范围审查项�
 
 ## 专项参考
 
-按目标选用[通用视角](references/lenses.md)、[技术栈](references/stack-playbook.md)、[授权与隔离](references/authz.md)、[供应链与配置](references/supply-chain.md)、[主机基线](references/server-baseline.md)和[工具说明](references/tooling.md)。
+[通用视角](references/lenses.md)、[技术栈](references/stack-playbook.md)、[授权与隔离](references/authz.md)、[供应链与配置](references/supply-chain.md)、[主机基线](references/server-baseline.md)和[工具说明](references/tooling.md)。

@@ -312,7 +312,6 @@ esac
 
 # ---- 按客户端装配来源 ----
 
-source_system_docs=$script_dir/shared/docs/system
 shared_skills=$script_dir/shared/skills
 has_config=0
 case "$client" in
@@ -329,7 +328,7 @@ case "$client" in
         source_config=$script_dir/codex-global-config/config.toml
         source_model_provider_settings=$script_dir/codex-global-config/model-provider-settings.toml
         skill_assets_dir=$script_dir/codex-global-config/skill-assets
-        skill_specs='agent-toolchain:shared project-doc-planner:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared project-exploration:shared requirements-analysis:shared technical-design:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared debugging-diagnosis:shared refactoring:shared performance-diagnosis:shared security-audit:shared'
         if [ "$skip_config" -eq 0 ]; then has_config=1; fi
         ;;
     zcode)
@@ -344,7 +343,7 @@ case "$client" in
         source_instructions=$script_dir/shared/global-instructions.md
         source_docs=$script_dir/zcode-global-config/docs
         skill_assets_dir=
-        skill_specs='agent-toolchain:shared project-doc-planner:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared project-exploration:shared requirements-analysis:shared technical-design:shared requirements-review:shared implementation-review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared debugging-diagnosis:shared refactoring:shared performance-diagnosis:shared security-audit:shared'
         ;;
 esac
 
@@ -1760,7 +1759,7 @@ expand_model_variants
 render_preset
 role_count=$ROLE_COUNT_OUT
 
-set -- "$presets_root" "$source_docs" "$source_system_docs" "$source_instructions" "$shared_skills"
+set -- "$presets_root" "$source_docs" "$source_instructions" "$shared_skills"
 [ -n "$skill_assets_dir" ] && set -- "$@" "$skill_assets_dir"
 [ "$has_config" -eq 1 ] && set -- "$@" "$source_config" "$source_model_provider_settings"
 for source_path in "$@"; do
@@ -1771,7 +1770,6 @@ for skill_spec in $skill_specs; do
     [ -d "$skill_dir" ] || die "Missing skill: ${skill_spec%%:*}"
     [ -f "$skill_dir/SKILL.md" ] || die "Missing SKILL.md for skill: ${skill_spec%%:*}"
 done
-[ -d "$source_docs/system" ] && die "$source_docs must not contain a system/ directory; shared system docs are composed by the installer."
 assert_path_chain "$script_dir" || die "Unsafe installer source path: $script_dir"
 for source_path in "$@"; do
     assert_no_symlink_tree "$source_path" || die "Source tree contains a symlink or unsafe entry: $source_path"
@@ -1796,7 +1794,7 @@ assert_path_chain "$client_home" || die "Unsafe $client_label home path: $client
 # 只规范合并器管理的表名、provider 和 V2 键，其余行原样传递。
 checked_toml_lines() {
     config_path=$1
-    if ! awk '
+    if ! awk -v mode="${2:-}" '
         function trim(value) { sub(/^[[:space:]]*/, "", value); sub(/[[:space:]]*$/, "", value); return value }
         function fail(message) { printf "%s:%d: unsupported TOML syntax for safe merge: %s\n", FILENAME, FNR, message > "/dev/stderr"; invalid = 1 }
         function closed(value, expand, position, character, basic, literal, array_depth, inline_depth, start, field) {
@@ -1825,6 +1823,7 @@ checked_toml_lines() {
                 else if (character == "}") inline_depth--
                 if (array_depth < 0 || inline_depth < 0) return 0
             }
+            value_end = position - 1
             return !basic && !literal && array_depth == 0 && inline_depth == 0
         }
         function hex_digit(character, position) {
@@ -1956,7 +1955,13 @@ checked_toml_lines() {
                 }
                 section = "other"
                 if (single || provider || (v2 && depth == 2)) {
-                    section = provider ? "model_providers." provider_id : (v2 ? "features.multi_agent_v2" : parts[1])
+                    if (provider && parts[2] == "openai") {
+                        section = "model_providers.openai"
+                        provider = 0
+                    } else if (provider) {
+                        section = "model_providers." provider_id
+                        provider_found = 1
+                    } else section = v2 ? "features.multi_agent_v2" : parts[1]
                     start = index($0, header)
                     $0 = substr($0, 1, start-1) section substr($0, start+length(header))
                 }
@@ -1972,6 +1977,9 @@ checked_toml_lines() {
             v2_key = section == "features" && key_identity == "multi_agent_v2"
             expand = v2_key && trim(value) ~ /^\{/
             if (!closed(value, expand)) { fail("cross-line or unclosed value"); next }
+            if (section == "root" && key_identity == "model_provider") {
+                non_default_provider = !safe_quoted_key(trim(substr(value, 1, value_end))) || quoted_key_value != "openai"
+            }
             v2_flag = v2_key || (section == "features.multi_agent_v2" && key_identity == "enabled")
             if (expand) {
                 if (inline_suffix !~ /^[[:space:]]*(#.*)?$/) fail("unexpected text after inline table")
@@ -1986,6 +1994,8 @@ checked_toml_lines() {
         END {
             if (v2_table && seen["features/multi_agent_v2"]) fail("multi_agent_v2 is both a setting and a table")
             if (v2_table && !v2_header) print "[features.multi_agent_v2]"
+            if (!invalid && mode == "check-provider" && non_default_provider && !provider_found)
+                print "No [model_providers.<provider-id>] table found in " FILENAME "; skipped managed model provider settings." > "/dev/stderr"
             exit invalid ? 1 : 0
         }
     ' "$config_path"; then
@@ -2041,7 +2051,7 @@ merge_managed_config() {
             else return
             for (position=1; position<=count; position++) { key=order[position]; if (!seen[section SUBSEP key]) { print key " = " value[section SUBSEP key]; seen[section SUBSEP key]=1 } }
         }
-        function is_provider_section(section) { return sub(/^model_providers\./, "", section) && !unquoted(section, ".") }
+        function is_provider_section(section) { return sub(/^model_providers\./, "", section) && section != "openai" && !unquoted(section, ".") }
         function flush_provider(key, position) {
             if (!in_provider) return
             for (position=1; position<=4; position++) { key=provider_order[position]; if (!provider_seen[key]) { print key " = " provider_value[key]; provider_seen[key]=1 } }
@@ -2070,7 +2080,7 @@ merge_managed_config() {
             if ($0 ~ /^[[:space:]]*\[/) {
                 flush_managed(current); flush_provider()
                 header=table_name($0)
-                current=(header=="agents" || header=="features" || header=="features.multi_agent_v2") ? header : "other"; in_provider=is_provider_section(header); if (in_provider) provider_found=1; for (provider_key in provider_seen) delete provider_seen[provider_key]; if (current=="agents" || current=="features") present[current]=1; print; next
+                current=(header=="agents" || header=="features" || header=="features.multi_agent_v2") ? header : "other"; in_provider=is_provider_section(header); for (provider_key in provider_seen) delete provider_seen[provider_key]; if (current=="agents" || current=="features") present[current]=1; print; next
             }
             if (in_provider && $0 ~ /^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=/) { key=$0; sub(/^[[:space:]]*/,"",key); sub(/[[:space:]]*=.*/,"",key); if (key in provider_value && !provider_seen[key]) { print key " = " provider_value[key] comment($0); provider_seen[key]=1; next } }
             if (current == "features" && $0 ~ /^[[:space:]]*multi_agent_v2[[:space:]]*=[[:space:]]*\{/) {
@@ -2087,7 +2097,6 @@ merge_managed_config() {
             required["features" SUBSEP "multi_agent_v2"]=1
             for (setting in required) if (!(setting in value)) { print "Missing managed config setting: " setting > "/dev/stderr"; exit 1 }
             for (position=1; position<=4; position++) if (!(provider_order[position] in provider_value)) { print "Missing managed model provider setting: " provider_order[position] > "/dev/stderr"; exit 1 }
-            if (!provider_found) print "No [model_providers.<provider-id>] table found in " ARGV[3] "; skipped managed model provider settings." > "/dev/stderr"
             flush_managed(current); flush_provider()
             if (!present["agents"]) { print ""; print "[agents]"; flush_managed("agents") }
             if (!present["features"]) { print ""; print "[features]"; flush_managed("features") }
@@ -2215,7 +2224,6 @@ trap cleanup EXIT HUP INT TERM
 mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$stage_dir/agents" "$stage_dir/skills"
 cp "$source_instructions" "$stage_dir/AGENTS.md"
 cp -R "$source_docs" "$stage_dir/docs"
-cp -R "$source_system_docs" "$stage_dir/docs/system"
 if [ "$role_kind" = md ]; then
     while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
         [ -n "$rendered_name" ] || continue
@@ -2289,9 +2297,9 @@ if [ "$has_config" -eq 1 ]; then
     checked_toml_lines "$source_model_provider_settings" > /dev/null
     config_input=$source_config
     if path_exists "$client_home/config.toml"; then
-        printf '%s\n' 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and provider retries/timeouts. Use --skip-config to keep local settings.'
+        printf '%s\n' 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and retries/timeouts for existing custom providers. Use --skip-config to keep local settings.'
         config_input=$stage_dir/existing-config.toml
-        checked_toml_lines "$client_home/config.toml" > "$config_input"
+        checked_toml_lines "$client_home/config.toml" check-provider > "$config_input"
     fi
     merge_managed_config "$config_input" "$stage_dir/config.toml"
     checked_toml_lines "$stage_dir/config.toml" > /dev/null

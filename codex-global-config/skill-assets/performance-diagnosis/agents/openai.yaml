@@ -1,0 +1,6 @@
+interface:
+  display_name: "专项性能排查"
+  short_description: "定位瓶颈与潜在隐患，结合实际业务、负载和成本判断是否值得优化"
+  default_prompt: "使用 $performance-diagnosis 只读排查当前项目的性能瓶颈和潜在隐患，说明哪些值得现在优化、哪些可以暂缓及判断依据。"
+policy:
+  allow_implicit_invocation: true

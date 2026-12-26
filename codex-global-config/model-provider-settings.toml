@@ -1,4 +1,4 @@
-request_max_retries = 120
-stream_max_retries = 120
+request_max_retries = 100
+stream_max_retries = 100
 stream_idle_timeout_ms = 300000
 websocket_connect_timeout_ms = 15000

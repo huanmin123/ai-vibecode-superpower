@@ -18,8 +18,6 @@ const presetManifest = path.join(repository, 'shared', 'roles', 'presets.sha256'
 const presetGptRoles = path.join(presetsRoot, 'gpt', 'roles');
 const posixInstaller = path.join(repository, 'install.sh');
 const powerInstaller = path.join(repository, 'install.ps1');
-const systemDocsDir = path.join(repository, 'shared', 'docs', 'system');
-const ripgrepDoc = path.join(systemDocsDir, 'rg.md');
 const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
 const zcodePosixInstaller = path.join(repository, 'install.sh');
 const reviewFixNames = {
@@ -113,7 +111,7 @@ function posixHome(codexHome) {
   return path.relative(repository, codexHome).split(path.sep).join('/');
 }
 
-async function assertInstalledGlobalInstructions(home) {
+async function assertInstalledGlobalInstructions(home, client) {
   const source = await readFile(baseAgents, 'utf8');
   const agents = await readFile(path.join(home, 'AGENTS.md'), 'utf8');
   const host = await readFile(path.join(home, 'docs', 'README.md'), 'utf8');
@@ -130,20 +128,18 @@ async function assertInstalledGlobalInstructions(home) {
   assert.equal(agents.replaceAll('\r\n', '\n'), expected.replaceAll('\r\n', '\n'));
   assert.doesNotMatch(agents, /CODEX_HOME|ZCODE_HOME|GLOBAL_HOME|\{\{|<!-- @/);
   assert.match(agents, /orchestrate-model-workflow/);
-  assert.match(host, /\(system\/README\.md\)/);
   assert.doesNotMatch(host, /首次[^。\n]*终端/);
-  const installedDocs = path.join(home, 'docs', 'system');
-  const docs = await readdir(systemDocsDir);
-  assert.deepEqual((await readdir(installedDocs)).sort(), docs.sort());
-  for (const name of docs) {
-    const installed = await readFile(path.join(installedDocs, name), 'utf8');
-    const original = await readFile(path.join(systemDocsDir, name), 'utf8');
-    assert.equal(installed.replaceAll('\r\n', '\n'), original.replaceAll('\r\n', '\n'), name);
+  const docs = path.join(home, 'docs');
+  assert.ok(!(await readdir(docs)).includes('system'));
+  if (client === 'codex') {
+    assert.match(host, /\(terminal\.md\)/);
+    const terminal = await readFile(path.join(docs, 'terminal.md'), 'utf8');
+    assert.match(terminal, /267[^。]*workdir/);
+    assert.doesNotMatch(terminal, /system\//);
+  } else {
+    assert.match(host, /ZCode[^。]*Git Bash[^。]*PowerShell/);
   }
-  const system = await readFile(path.join(installedDocs, 'README.md'), 'utf8');
-  assert.match(system, /通用命令约定/);
-  assert.match(system, /`rg`[^。]*`1`[^。]*无匹配[^。]*大于 `1`[^。]*错误/);
-  assert.match(system, /`rg --version`[^。]*成功退出/);
+  assert.doesNotMatch(host, /system\//);
 }
 
 const testModelBindings = {
@@ -173,7 +169,7 @@ async function assertInstalledWorkflowRoles(home, preset, model, { suffix = '', 
   assert.doesNotMatch(skill, /_design_|visual-aesthetics|界面设计角色|界面复审/);
   assert.doesNotMatch(skill, legacyGate, preset);
   const instructions = await readFile(path.join(home, 'AGENTS.md'), 'utf8');
-  assert.match(instructions, /仅在用户明确要求时启动代码或产物复审/);
+  assertRule(instructions, /仅在用户明确要求时启动/, /代码或产物复审/);
   assert.doesNotMatch(instructions, legacyGate, preset);
   for (const file of ['requirements-review/SKILL.md', 'implementation-review/SKILL.md', 'implementation-review/references/implementation.md']) {
     const actual = await readFile(path.join(home, 'skills', file), 'utf8');
@@ -279,7 +275,7 @@ async function seedModelBindings(home, overrides = {}) {
   await writeFile(path.join(dir, 'model-bindings.toml'), lines.join('\n') + '\n');
 }
 
-const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'requirements-review', 'implementation-review', 'deep-dive-review', 'test-strategy', 'security-audit'];
+const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'project-exploration', 'requirements-analysis', 'technical-design', 'requirements-review', 'implementation-review', 'deep-dive-review', 'test-strategy', 'debugging-diagnosis', 'refactoring', 'performance-diagnosis', 'security-audit'];
 const readImplementationChecklist = () => readFile(path.join(repository, 'shared', 'skills', 'implementation-review', 'references', 'implementation.md'), 'utf8');
 const readSkill = name => readFile(path.join(repository, 'shared', 'skills', name, 'SKILL.md'), 'utf8');
 
@@ -333,7 +329,15 @@ async function assertSharedSkillsDeployed(skillsDir, client) {
     assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
     assert.doesNotMatch(content, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/, `reference must stay host-agnostic: ${ref}`);
   }
-  for (const name of ['test-strategy', 'security-audit']) {
+  for (const name of ['project-exploration', 'requirements-analysis', 'technical-design', 'debugging-diagnosis', 'refactoring', 'performance-diagnosis']) {
+    const dir = path.join(name, 'references');
+    const source = path.join(repository, 'shared', 'skills', dir);
+    for (const ref of await readdir(source)) {
+      assert.equal(normalizedHash(await readFile(path.join(skillsDir, dir, ref))),
+        normalizedHash(await readFile(path.join(source, ref))), `installed ${name} reference: ${ref}`);
+    }
+  }
+  for (const name of ['project-exploration', 'requirements-analysis', 'technical-design', 'test-strategy', 'debugging-diagnosis', 'refactoring', 'performance-diagnosis', 'security-audit']) {
     const assetPath = path.join(skillsDir, name, 'agents', 'openai.yaml');
     if (client === 'codex') {
       const asset = await readFile(assetPath, 'utf8');
@@ -370,16 +374,13 @@ async function assertZcodeSkillsPreserved(zcodeHome) {
 
 test('global behavior rules do not hard-code obsolete host tool protocols', async () => {
   const text = await readFile(baseAgents, 'utf8');
-  assertRule(text, /文本搜索优先用 `rg`/, /缺失或无命令权限/, /可用已有的检索工具/);
   assert.doesNotMatch(text, /搜索必须使用 `rg`/);
   assert.doesNotMatch(text, /^## 工具调用契约$/m);
   for (const obsolete of [
     'functions.wait', 'functions.exec', 'collaboration.wait_agent',
     'collaboration.send_message', 'request_user_input', 'fallback_error', 'fallback_reason'
   ]) assert.doesNotMatch(text, new RegExp(obsolete.replaceAll('.', '\\.'), 'u'));
-  assert.match(text, /保持正常语义/);
-  assert.match(text, /不静默降级或改变业务行为/);
-  assert.match(text, /按影响范围验证/);
+  assertRule(text, /未知或失败/, /保留原始错误/, /不静默降级或改变业务行为/);
   assert.match(text, /test-strategy/);
   assert.match(text, /test double/);
   assert.match(text, /project-doc-planner/);
@@ -387,26 +388,30 @@ test('global behavior rules do not hard-code obsolete host tool protocols', asyn
 
 test('global instructions route commands and reviews on demand without relaxing safeguards', async () => {
   const text = await readFile(baseAgents, 'utf8');
-  assert.match(text, /常规本地命令[^。]*无需预读/);
-  assert.match(text, /结构化配置[^。]*解析器/);
   assert.match(text, /写文件[^。]*编码[^。]*换行[^。]*文件权限/);
   assert.match(text, /退出码[^。]*区分[^。]*无匹配[^。]*失败/);
-  assertRule(text, /检查退出码/, /保留原始错误/);
   assert.doesNotMatch(text, /首次[^。\n]*(?:执行系统命令|调用终端)/);
-  assert.match(text, /远程操作[^。]*<GLOBAL_HOME>\/docs\/system\/README\.md/);
   assert.match(text, /终端[^。]*<GLOBAL_HOME>\/docs\/README\.md/);
   assert.match(text, /测试命令[^。]*test-strategy/);
   assert.match(text, /全量测试[^。]*用户单独明确安排[^。]*不主动建议或执行/);
   const rules = markdownSection(text, '协作与验证');
   assertRule(rules, /复杂诊断/, /跨模块改动/, /共享状态变更/, /主代理先读 `orchestrate-model-workflow`/);
   assert.match(rules, /简单任务直接完成/);
+  assertRule(rules, /联动风险/, /影响不明的跨模块改动/, /高回归风险/);
+  assertRule(rules, /按目标/, /不因关键词叠加流程/);
+  assertRule(rules, /局部验证/, /明确且充分/, /直接执行/);
+  assertRule(rules, /覆盖不足/, /需权衡/, /test-strategy/);
   assertRule(rules, /子代理/, /职责/, /交接/, /按需查阅/);
   assertRule(rules, /仅在用户明确要求时/, /代码或产物复审/, /多轮深挖/, /专项安全审计/);
   assert.match(rules, /不主动询问是否评审/);
-  assert.match(rules, /实施后自检并验证/);
+  assertRule(rules, /实施后/, /按影响范围/, /自检/, /验证/, /边界/);
+  assertRule(rules, /明确要求疑难诊断/, /定向核查后/, /证据冲突/, /原因不明/, /debugging-diagnosis/);
   assert.match(text, /部署[^。]*推送[^。]*明确授权/);
   assert.match(text, /已暂存、未暂存和未跟踪/);
   const protection = markdownSection(text, '授权与保护');
+  assertRule(protection, /本任务启动/, /核实身份/, /不批量终止同名进程/);
+  assertRule(protection, /核实目标身份/, /不绕过身份验证/, /信任关系/);
+  assert.match(protection, /凭据不得出现在命令行、回复或日志中/);
   assertRule(protection, /删除其他内容/, /递归/, /通配符/, /不得包含.*\.git/);
   assertRule(protection, /清理或重建.*\.git/, /须用户专门授权/);
   assert.match(text, /未经用户明确授权[^。]*分支[^。]*工作树[^。]*仓库副本/);
@@ -415,59 +420,62 @@ test('global instructions route commands and reviews on demand without relaxing 
 test('decision requests distinguish supported recommendations from unresolved choices', async () => {
   const text = await readFile(baseAgents, 'utf8');
   const rules = markdownSection(text, '沟通与决策');
-  assertRule(rules, /沿用/, /已确认的决定/, /现行设计/, /不重复询问/);
-  assertRule(rules, /只有新证据可能改变结论/, /实质冲突/, /才复核相关决定/);
-  assertRule(rules, /授权/, /副作用/, /重大歧义/, /向用户确认/, /只暂停受影响的变更/);
-  assertRule(rules, /用户决策/, /选项差异/, /具体问题/, /依据充分时.*建议和理由/);
-  assertRule(markdownSection(text, '取证与实施'), /关键依据不足时/, /不作确定性推荐/);
+  assertRule(rules, /沿用/, /已确认的决定/, /不重复询问/);
+  assertRule(rules, /仅在/, /新证据.*改变结论/, /实质冲突/, /复核/);
+  assertRule(rules, /授权/, /副作用/, /重大歧义/, /向用户确认/);
+  assertRule(rules, /重大歧义/, /选项差异/, /依据充分时.*建议和理由/);
+  assertRule(rules, /只暂停受影响的变更/, /其余授权内工作继续/);
+  assertRule(markdownSection(text, '取证与实施'), /依据不足/, /不作确定性推荐/);
 });
 
-test('brief reports distinguish overall progress from a finished phase and limit next steps', async () => {
+test('brief reports cover the agreed goals and limit next steps', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '沟通与决策');
   const checkReport = text => {
     assertRule(text, /先说结果和影响/, /一句话说清就不展开/);
     assertRule(text, /保留关键依据/, /重要风险/, /未验证项/);
-    assertRule(text, /原始目标和后续调整逐项核实/, /，说明整体是否完成及本轮成果$/);
-    assertRule(text, /^仅在有未完成事项/, /重要风险/, /需用户决策时说明具体下一步$/);
+    assertRule(text, /原始目标/, /后续调整/, /逐项核实/, /，说明完成情况/);
+    assertRule(text, /^仅在/, /遗留问题/, /重要风险/, /需用户决策时说明下一步/);
     assertRule(text, /受阻时说明原因和解除条件$/);
     assert.doesNotMatch(text, /即使本轮已完成.*主动简述|无后续事项时也要追加建议/);
   };
   checkReport(rules);
   for (const [from, to] of [
-    ['整体是否完成及本轮成果', '本轮成果'],
-    ['说明整体是否完成', '无需说明整体是否完成'],
-    ['仅在有未完成事项', '无论是否有未完成事项'],
-    ['需用户决策时说明具体下一步', '需用户决策时省略下一步'],
+    ['原始目标和后续调整', '本轮调整'],
+    ['说明完成情况', '无需说明完成情况'],
+    ['仅在有遗留问题', '无论是否有遗留问题'],
+    ['需用户决策时说明下一步', '需用户决策时省略下一步'],
     ['重要风险和未验证项', '重要风险']
   ]) {
     assert.throws(() => checkReport(rules.replace(from, to)), assert.AssertionError, from);
   }
-  const workflow = await readFile(skillBase, 'utf8');
-  assertRule(markdownSection(workflow, '协作边界'), /压缩上下文/, /保留整体目标/, /当前阶段/, /已完成及剩余事项/);
 });
 
 test('global evidence rules apply to recommendations, changes and reviews', async () => {
   const text = await readFile(baseAgents, 'utf8');
   const evidence = markdownSection(text, '取证与实施');
-  assertRule(evidence, /复用/, /仍有效/, /规则、Skill、文档/, /可核实的验证证据/);
-  assertRule(evidence, /内容变化/, /上下文缺失/, /新疑点/, /只补查受影响的部分/);
-  assertRule(evidence, /改变关键决策/, /影响成本或风险/, /难以撤销/, /主动查找.*反例/);
-  assertRule(evidence, /职责边界/, /不擅加功能/);
-  assertRule(evidence, /复杂度增加/, /原始目标/, /新增机制的必要性/);
-  assertRule(evidence, /新增安全措施/, /防御逻辑/, /重复校验/, /参数限制及其取值须有可核依据/, /明确需求、适用契约或具体风险/);
-  assertRule(evidence, /新增安全措施/, /与需求和风险相称/);
-  assert.match(evidence, /日常设计、开发和评审遵守适用的安全规范，安全检查限于本次需求及其影响/);
-  assert.match(evidence, /有依据但影响不明的安全线索定向核实/);
+  assertRule(evidence, /复用/, /仍有效/, /上下文/, /可核实证据/);
+  assertRule(evidence, /仅补查/, /变化/, /缺失/, /存疑/);
+  assertRule(evidence, /复用验证/, /版本/, /未提交变更/, /环境/, /覆盖范围/, /原始结果/);
+  assertRule(evidence, /关键决策/, /成本或风险/, /难以撤销/, /主动查找.*反例/);
+  assertRule(evidence, /职责边界/, /优先复用/);
+  assertRule(evidence, /任务所需/, /不擅加功能/, /扩大重构范围/);
+  assertRule(evidence, /证据/, /根因/, /不以消除症状代替根治/);
+  assertRule(evidence, /修复无效/, /重新审视/, /再次尝试须有新依据/);
+  assertRule(evidence, /根治/, /显著扩大范围/, /用户确认/);
+  assertRule(evidence, /简单规则/, /可独立验证/, /特殊场景/, /成本与风险/);
+  assertRule(evidence, /反复修补/, /设计问题/, /原始目标/);
+  assertRule(evidence, /新增防护/, /校验/, /限制及其取值/, /明确需求/, /适用契约/, /具体风险/, /与风险相称/);
+  assertRule(evidence, /安全检查限于/, /本次需求及其影响/, /线索定向核实/);
   assert.match(text, /专项安全审计（`security-audit`）/);
-  assertRule(evidence, /实现和维护成本/, /性能/, /用户体验/, /影响最小/);
-  assert.match(evidence, /防护措施显著影响正常使用且取舍未定，交用户决定/);
-  assertRule(evidence, /提建议、实施或复审前/, /核对相关代码/);
-  assertRule(evidence, /不得凭偏好或假想风险/, /增设前提或阻断交付/);
+  assertRule(evidence, /长期维护成本/, /性能/, /用户体验/, /整体简单可控/, /不以改动最小为目标/);
+  assert.match(evidence, /显著影响正常使用.*取舍未定.*交用户决定/);
+  assertRule(evidence, /提建议、实施或复审前/, /核实相关事实/, /区分事实与推断/, /不凭描述或自述宣称完成/);
+  assertRule(evidence, /不凭假想风险/, /增设前提或阻断交付/);
 });
 
 test('operation approvals still require evidence and an authorization gap', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '授权与保护');
-  assertRule(rules, /操作授权请求须写明/, /具体事项/, /可核事实及出处/, /影响范围/, /现有授权缺口/);
+  assertRule(rules, /授权请求须说明/, /具体事项/, /可核事实及出处/, /影响范围/, /现有授权缺口/);
   assert.match(rules, /验收通过不扩大授权/);
   assert.match(rules, /缺证先补/);
   assert.match(rules, /已有授权覆盖时无需重复询问/);
@@ -477,13 +485,11 @@ test('standalone workflow skill has the four behavior stages and no obsolete pro
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
   const scope = markdownSection(text, '适用范围');
-  const global = await readFile(baseAgents, 'utf8');
-  assertRule(global, /重大歧义/, /直接向用户确认/, /只暂停受影响的变更/);
   assert.match(workflowStage(text, 'Explore'), /根因不明、涉及共享状态或回归风险高[^。]*沿影响链核查/);
-  assertRule(scope, /简单查询/, /主代理直接完成/);
+  assertRule(scope, /主代理负责/, /范围、授权、集成和验收/, /宿主负责子代理调度与通信/);
   assert.match(scope, /复杂的只读调查也可分工/);
   const stageSection = markdownSection(text, '阶段要求');
-  assertRule(stageSection, /只执行/, /当前任务适用的阶段/);
+  assertRule(stageSection, /适用阶段/, /不为满足流程增加工作/);
   const stages = Array.from(stageSection.matchAll(/^### (.+?)\s*$/gm), (match) => match[1]);
   assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Promote']);
   for (const forbidden of [
@@ -494,21 +500,18 @@ test('standalone workflow skill has the four behavior stages and no obsolete pro
     assert.doesNotMatch(text, new RegExp(forbidden));
   }
   assert.match(text, /选择能胜任且成本最低的角色/);
-  assert.match(text, /验收和验证方式，按风险安排回滚和停止条件/);
-  assertRule(scope, /需要分工/, /边界清晰/, /互不依赖/, /产出明确/, /优先并行/);
+  assertRule(workflowStage(text, 'Plan'), /验收与验证方式/, /按风险/, /回滚和停止条件/);
+  assertRule(scope, /边界清晰/, /互不依赖/, /产出明确/, /优先并行/);
   assertRule(scope, /使用单代理/, /无法安全拆分/, /拆分成本高于收益/, /工具受限/);
-  assert.match(text, /仅本次回退/);
+  assert.match(text, /回退仅限本次/);
   assert.match(text, /同职责能胜任的较低档角色/);
   assert.match(text, /子代理只修改分配范围/);
   assertRule(markdownSection(text, '协作边界'), /共享文件/, /数据/, /外部状态/, /按必要顺序处理/);
   assertRule(markdownSection(text, '协作边界'), /写入范围/, /互不重叠/, /共享文件.*顺序/);
-  assert.match(text, /拒绝不触发回退/);
+  assertRule(text, /权限、授权、范围或职责冲突/, /拒绝不得触发回退/, /保留前次拒绝/);
   assert.match(text, /写入只交给承担写入职责的角色/);
   assert.match(text, /补齐条件后再接手或派发/);
   assertRule(text, /允许改派/, /先找同职责/, /再向上一档/);
-  assert.match(text, /派发一个继承当前会话模型的子代理/);
-  assert.match(text, /继承当前会话模型的子代理[^。]*承担原角色职责/);
-  assert.match(text, /恢复后回到原角色/);
   assert.doesNotMatch(text, /spawn_agent|agent_type|subagent_type/);
   assert.doesNotMatch(text, /路径锁|并行写入安全|所有.*串行/);
   assert.match(text, /按宿主实际安装的清单选择/);
@@ -527,7 +530,7 @@ test('review skills require explicit requests and are registered for both client
   assert.doesNotMatch(ps, /Name = 'review'/);
   assert.doesNotMatch(sh, /\sreview:shared/);
   assert.doesNotMatch(global, /`review`/);
-  for (const name of ['requirements-review', 'implementation-review', 'deep-dive-review', 'security-audit']) {
+  for (const name of ['requirements-analysis', 'requirements-review', 'implementation-review', 'deep-dive-review', 'security-audit', 'performance-diagnosis', 'refactoring']) {
     const skill = await readSkill(name);
     assert.equal(global.includes('`' + name + '`'), name !== 'requirements-review', name);
     assert.equal(skill.match(/^name: (.+)$/m)?.[1], name);
@@ -581,16 +584,16 @@ test('implementation review preserves evidence across requested rechecks', async
 test('dispatch shares task context while takeover and recovery preserve progress and evidence', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   const coordination = markdownSection(workflow, '协作边界');
-  assertRule(coordination, /普通派发/, /只交接.*所需/, /目标/, /范围/, /授权限制和依据/, /按需引用/);
-  assertRule(coordination, /任务接管/, /异常恢复/, /压缩上下文/, /当前阶段/, /已完成及剩余事项/, /用户授权与限制及出处/);
-  assertRule(coordination, /任务接管/, /分工/, /适用规则/, /未提交变更/, /证据位置/, /验证结果和缺口/);
-  assertRule(coordination, /接管或恢复/, /先核原证/, /沉默/, /超时/, /预选项/, /工具审批/, /扩大范围/);
-  assertRule(workflow, /检索失败/, /原始错误/, /已查范围/, /不能当作无匹配/);
+  assertRule(coordination, /普通派发/, /只交接.*所需/, /目标/, /范围/, /授权限制和依据/, /原始证据/);
+  assertRule(coordination, /派发写入/, /阶段/, /版本/, /未提交变更/);
+  assertRule(coordination, /接管/, /异常恢复/, /压缩上下文/, /目标/, /进度/, /分工/, /授权及出处/, /版本/, /证据/, /验证缺口/);
+  assertRule(coordination, /恢复前核实原证/, /摘要/, /沉默/, /超时/, /预选项/, /工具审批/, /扩大范围/);
+  assertRule(coordination, /检索失败/, /原始错误/, /已查范围/);
   assertRule(workflow, /版本、环境和覆盖范围相符/, /原始结果可核/, /复用验证/);
-  assertRule(workflowStage(workflow, 'Work'), /主代理/, /实施、派发、接手或返工前/, /核对操作授权与限制/, /传递授权边界和依据/);
+  assertRule(workflowStage(workflow, 'Work'), /主代理/, /派发时/, /授权边界和依据/);
   const promote = workflowStage(workflow, 'Promote');
-  assertRule(promote, /必要验证未执行/, /零用例/, /全部跳过/, /失败均不能算通过/);
-  assertRule(promote, /最终版本/, /未提交变更/, /验证证据/, /验收条件满足/);
+  assertRule(promote, /必要验证/, /缺失或未通过/, /不得视为完成/);
+  assertRule(promote, /最终版本/, /未提交变更/, /验证证据/, /满足验收条件/);
   assert.doesNotMatch(promote, /评审|复审|送审/);
 });
 
@@ -599,19 +602,19 @@ test('a wait timeout does not transfer ownership and late counterevidence still 
   const coordination = markdownSection(workflow, '协作边界');
   const recovery = markdownSection(workflow, '错误与恢复');
   assertRule(coordination, /完成通知/, /较长等待/, /避免频繁轮询/);
-  assertRule(coordination, /单纯等待超时/, /尚未收到结果/, /无需例行检查/);
+  assertRule(coordination, /单纯等待超时/, /无需例行检查/);
   assert.doesNotMatch(workflow, /等待超时后核对/);
-  assertRule(recovery, /异常/, /任务中断/, /准备接管/, /核对子代理状态/, /工作区 diff/, /输出/);
-  assert.match(recovery, /未确认原任务停止[^。]*不得重派或接管/);
-  assert.match(recovery, /确认停止后保留有效结果[^。]*只对缺口撤销原委派再派发/);
-  assert.match(recovery, /只采信现任负责人的结论[^。]*迟到回复[^。]*反证[^。]*按新证据处理/);
+  assertRule(recovery, /异常/, /中断/, /接管前/, /核对子代理状态/, /工作区差异/, /输出/);
+  assertRule(recovery, /确认原任务停止后.*保留有效成果/, /仅对缺口撤销原委派.*重新派发/);
+  assertRule(recovery, /只采信现任负责人的结论/, /迟到回复/, /实质反证仍须核实/);
 });
 
 const legacyGate = /需求评审|需求审核|评审需求|前审|requirements[-_]review|免审|轻量审核|正常审核|生效等级|选级|强制底线|升级补审|评审通过记录|首轮双评|Critique/;
 
 function assertWriteGate(body, label) {
   assert.doesNotMatch(body, legacyGate, label);
-  assertRule(body, /实施(?:或转派)?前/, /独立核对/, /授权来源/, /限制/, /范围/, /版本/, /缺证或不符.*停止并交回直接委派者/);
+  assertRule(body, /实施(?:或转派)?前/, /独立核对/, /授权来源/, /限制/, /范围/, /版本/, /缺证或不符.*停止并交回/);
+  if (!body.includes('只接受主代理直接委派')) assert.match(body, /停止并交回直接委派者/, label);
   assertRule(body, /返回/, /改动/, /验证结果/, /原始错误/, /未解决问题/);
   assert.doesNotMatch(body, /(?:每项写入|写入前确认目标)[^。]*回滚[^。]*停止条件/, label);
   if (label.includes('write_low')) assert.doesNotMatch(body, /交回主代理/, label);
@@ -619,8 +622,9 @@ function assertWriteGate(body, label) {
 
 function assertFixAuthorization(body, label) {
   assert.match(body, /修复前.*用户明确的修复授权、范围和限制/, label);
-  assert.match(body, /只自行修复已核实且获准的阻断项/, label);
-  assertRule(body, /需受保护执行/, /停下相关写入/, /报主代理/);
+  assertRule(body, /只接受主代理直接委派/, /不参与原实施/, /不转派/);
+  assertRule(body, /修复前核对/, /只修复已核实且获准的阻断项/);
+  assertRule(body, /需受保护执行/, /停止相关写入/, /报告主代理/);
   assert.match(body, /不验收自己的改动/, label);
 }
 
@@ -676,16 +680,26 @@ test('GPT write tiers can delegate only simple writes to the write_low leaf', as
     const body = await readFile(path.join(presetGptRoles, `${id}.md`), 'utf8');
     const children = [...body.matchAll(/\{\{role:(\w+)\}\}/g)].map(match => match[1]);
     assert.deepEqual([...new Set(children)], ['write_low'], id);
-    assertRule(body, /仅限.*\{\{role:write_low\}\}/, /仅可转派/, /回滚/, /外部副作用/, /验证均可控/, /非共享简单写入/, /禁止继续转派/);
+    const checkDelegation = text => assertRule(text, /仅可向 `\{\{role:write_low\}\}` 转派/, /影响/, /回滚/, /外部副作用/, /验证均可控/, /非共享简单写入/, /禁止继续转派/);
+    checkDelegation(body);
+    assert.throws(() => checkDelegation(body.replace('非共享简单写入', '共享写入')), assert.AssertionError);
     assertRule(body, /共享文件/, /数据/, /外部状态/, /串行/);
     assertRule(body, /实施或转派前/, /独立核对授权/);
-    if (id === 'write_high') assertRule(body, /不可用时.*本角色直接负责/, /保留原始.*错误/);
+    if (id === 'write_high') {
+      const checkTakeover = text => assertRule(text, /确认叶节点不可用时/, /自行接手该次写入/, /保留原始错误/);
+      checkTakeover(body);
+      assert.throws(() => checkTakeover(body.replace('确认叶节点不可用时', '执行失败时')), assert.AssertionError);
+      assertRule(body, /执行失败时/, /重估风险和责任/, /不静默接手或扩大范围/);
+      assertRule(body, /不改变设计决策/, /充当独立复审者/);
+    } else {
+      assertRule(body, /受保护写入/, /超出职责/, /停止并交回主代理/);
+    }
   }
   const leaf = await readFile(path.join(presetGptRoles, 'write_low.md'), 'utf8');
   assert.match(leaf, /只接受主代理或 `\{\{role:write_medium\}\}`、`\{\{role:write_high\}\}` 的直接委派/);
   assertRule(leaf, /主代理可交办简单和常规写入/, /其他委派者仅可转派可控的简单写入/);
   assertRule(leaf, /转派涉及共享写入/, /停止并交回/);
-  assert.match(leaf, /不派生子 agent/);
+  assertRule(leaf, /不得补充设计/, /扩大范围/, /接手受保护写入或复杂集成/, /派生子代理/);
 });
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
@@ -713,7 +727,7 @@ test('shared role bodies match every generated preset copy', async () => {
     assert.ok(targets.includes(`${preset}/roles/review_fix.md`), `missing sync target: ${preset}/review_fix`);
   }
   for (const preset of ['ds', 'glm']) {
-    for (const role of ['review_high', 'review_max', 'write_high', 'write_max']) {
+    for (const role of ['flash_low', 'review_high', 'review_max', 'write_high', 'write_max']) {
       assert.ok(targets.includes(`${preset}/roles/${role}.md`), `missing sync target: ${preset}/${role}`);
     }
   }
@@ -861,11 +875,11 @@ test('implementation review is read-only unless the user also requests repair', 
 test('workflow preserves safe work and discloses missing review when no subagent can be created', async () => {
   const text = await readFile(skillBase, 'utf8');
   const recovery = markdownSection(text, '错误与恢复');
-  assertRule(recovery, /角色或模型不可用/, /回退不得突破.*转派限制/);
+  assertRule(recovery, /角色或模型不可用/, /回退须遵守.*转派限制/);
   assertRule(recovery, /子代理.*无权改派/, /按角色约定接手/, /无此约定.*交回直接委派者/);
-  assert.match(recovery, /没有合适替代且宿主能创建子代理时[^。]*派发[^。]*继承当前会话模型的子代理[^。]*承担原角色职责/);
-  assert.match(recovery, /宿主无法创建子代理时[^。]*原授权、权限和职责范围内安全接手/);
-  assertRule(recovery, /要求独立验收/, /说明缺口/, /不得用自查代替/);
+  assertRule(recovery, /无合适替代时/, /派发继承当前会话模型的子代理/, /承担原职责/);
+  assertRule(recovery, /宿主无法创建子代理/, /只能在原授权、权限和职责范围内接手/);
+  assertRule(recovery, /无法满足独立验收要求/, /说明缺口/, /不得用自查代替/);
   assert.doesNotMatch(recovery, /独立验收未列为必需项|自查证据[^。]*交付结果/);
 });
 
@@ -874,10 +888,11 @@ test('workflow routes role variants by the current provider model', async () => 
   const selection = markdownSection(text, '角色选择');
   const recovery = markdownSection(text, '错误与恢复');
   assert.match(selection, /角色清单行带有 `model: <providerId>\/<modelId>` 标注时/);
-  assert.match(selection, /完整[^。]*精确匹配[^。]*按组去重/);
+  assertRule(selection, /当前上下文/, /完整模型标识/, /精确匹配/);
+  assertRule(selection, /group:/, /按组去重/, /先确定组再选职责/);
   assert.match(selection, /唯一[^。]*同组[^。]*相同[^。]*providerId[^。]*按职责/);
   assert.match(selection, /缺失[^。]*无匹配[^。]*多组[^。]*不得猜/);
-  assert.match(selection, /只有 `model:`[^。]*完全一致/);
+  assertRule(selection, /只有 `model:`/, /须与当前完整模型标识一致/);
   assert.match(selection, /无标注[^。]*按职责/);
   assert.doesNotMatch(selection, /You are powered by/);
   assertFallbackBoundary(recovery);
@@ -899,7 +914,7 @@ test('workflow checks authorization before selecting protected execution', async
   const text = await readFile(skillBase, 'utf8');
   const work = workflowStage(text, 'Work');
   assertRule(work, /不可逆变更/, /外部副作用/, /共享状态/, /未受控风险/,
-    /先补齐.*授权.*回滚.*验收.*再决定.*保护执行/);
+    /先确认.*授权.*回滚.*验收.*再决定.*保护执行/);
   assertRule(work, /执行者/, /写入或转派前/, /独立核对/, /授权/, /阶段/, /版本/, /范围/, /缺证或不符.*停止并交回/);
   const protectedWriter = await readFile(path.join(presetGptRoles, 'write_high.md'), 'utf8');
   assertRule(protectedWriter, /受保护操作/, /风险/, /回滚/, /验收/, /停止条件/);
@@ -911,34 +926,30 @@ test('workflow separates experiments from delivery and checks each stage before 
   const promote = workflowStage(workflow, 'Promote');
   assertRule(markdownSection(await readFile(baseAgents, 'utf8'), '协作与验证'), /分阶段实施/, /orchestrate-model-workflow/);
   assertRule(plan, /方向、成本和依赖/, /可验收成果分阶段/);
-  assertRule(plan, /关键假设缺证/, /授权内/, /最小验证/, /隔离范围/, /预算/, /判据/, /停止条件/);
-  assertRule(plan, /实验结果/, /复核方案/, /不得直接.*交付/);
+  assertRule(plan, /缺乏证据/, /可能推翻方案/, /关键假设/, /授权范围内/, /最小实验/, /判据/, /控制成本与影响/);
+  assertRule(plan, /实验结果/, /复核方案/, /不直接.*交付/);
   assertRule(promote, /试运行/, /周期或样本/, /指标/, /阈值/, /异常处置/);
   const checkExit = text => {
-    const gate = text.search(/阶段验收.*约定的观察条件.*均满足后/);
-    assert.ok(gate >= 0, 'stage completion requires acceptance and any agreed observation');
-    const exit = text.slice(gate);
-    assertRule(exit, /有下一阶段.*才回到 Plan/, /实测结果/, /风险/, /原方案.*适用/);
-    assertRule(exit, /单阶段/, /最后一阶段/, /无必要工作遗留/, /直接交付/);
-    assert.equal(text.match(/回到 Plan/g)?.length, 1, 'only a subsequent stage needs another plan');
+    assertRule(text, /阶段验收和约定的观察条件满足后/, /实测结果.*复核下一阶段计划/);
+    assert.doesNotMatch(text, /一律回到 Plan/);
   };
   checkExit(promote);
-  assert.throws(() => checkExit(promote.replace(/有下一阶段.*才回到 Plan/, '一律回到 Plan')), assert.AssertionError);
-  assert.throws(() => checkExit(promote.replace('直接交付', '回到 Plan')), assert.AssertionError);
+  for (const omitted of ['阶段验收', '约定的观察条件', '实测结果']) {
+    assert.throws(() => checkExit(promote.replace(omitted, '')), assert.AssertionError);
+  }
 });
 
 test('existing design constraints follow the affected behavior through review', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '取证与实施');
-  assertRule(rules, /新需求/, /现行设计/, /业务规则/, /明确排除项/);
+  assertRule(rules, /设计文档为行为契约/, /现行设计/, /业务规则/, /明确排除项/);
   assertRule(rules, /优先.*兼容/, /实现方案.*不构成.*授权/);
-  assertRule(rules, /未获用户明确授权/, /仅暂停受影响部分/, /原规定及出处/, /已知理由/, /冲突/, /影响/, /可选方案/, /用户决定/);
+  assertRule(rules, /未经明确授权/, /确需改变/, /仅暂停受影响部分/, /原规定及出处/, /已知理由/, /冲突/, /影响/, /可选方案/, /用户决定/);
   assertRule(rules, /不得以.*文档、验收条件或测试预期.*替代授权/);
   const workflow = await readFile(skillBase, 'utf8');
-  assertRule(workflowStage(workflow, 'Explore'), /直接和间接影响/, /查阅/, /设计文档/, /有效决策/);
+  assertRule(workflowStage(workflow, 'Explore'), /当前差异/, /调用方/, /直接与间接影响/);
   assertRule(workflowStage(workflow, 'Plan'), /必改与不得改变的行为/, /设计和授权依据/);
   const work = workflowStage(workflow, 'Work');
-  assertRule(work, /遗漏的约束/, /立即复核/);
-  assertRule(work, /方案与约束冲突/, /目标、关键假设、契约、范围、风险或验收口径改变/, /受影响的结论失效/, /只停止该部分/, /回到 Plan/);
+  assertRule(work, /目标、约束、关键假设/, /风险或验收条件变化/, /重新核实受影响的结论/, /必要时回到 Plan/);
   assertRule(work, /原范围内修正实现偏差/, /沿用有效结论/);
   assertRule(await readImplementationChecklist(), /独立对照改动前的设计和行为/, /每处改动的必要性及授权依据/);
 });
@@ -947,7 +958,8 @@ test('workflow review checks restraint, impact, proportion and companion changes
   const text = await readFile(skillBase, 'utf8');
   const plan = workflowStage(text, 'Plan');
   const critique = await readImplementationChecklist();
-  assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
+  assertRule(plan, /变更边界/, /不得改变的行为/, /验收与验证方式/);
+  assertRule(markdownSection(await readFile(baseAgents, 'utf8'), '取证与实施'), /职责边界/, /优先复用/);
   const dispatch = (await readSkill('implementation-review')).split(/\r?\n\r?\n/).find(p => p.includes('未参与写入的独立实例'));
   assert.ok(dispatch, 'missing independent review dispatch');
   for (const required of ['授权', '用户原话', '验收条件', '环境与场景', '变更边界', '本次核查范围', '](references/implementation.md)',
@@ -1012,7 +1024,7 @@ test('workflow blocker conditions stay attached to their verdict across reorderi
 });
 
 function assertOrdinaryWriter(body) {
-  assertRule(body, /复杂契约/, /受保护写入/, /共享状态处理/, /复杂集成/, /停止并交回主代理派发 `\{\{role:write_max\}\}`/);
+  assertRule(body, /复杂契约/, /受保护写入/, /共享状态处理/, /复杂集成/, /交回主代理派发 `\{\{role:write_max\}\}`/);
   assertRule(body, /普通共享文件/, /仅可按计划串行修改/);
   assert.doesNotMatch(body, /共享状态[^。]*(?:补齐授权|可(?:直接)?(?:处理|写入|代替))|串行写入共享文件、数据或外部状态/);
 }
@@ -1022,15 +1034,17 @@ test('workflow integration roles distinguish planned shared writes from conflict
     for (const id of ['write_high', 'write_max']) {
       const body = await readFile(path.join(presetsRoot, preset, 'roles', id + '.md'), 'utf8');
       assertWriteGate(body, id);
+      assert.match(body, /^只接受主代理直接委派/);
+      assertRule(body, /不得补充设计/, /扩大范围/, /派生子代理/);
       assertRule(body, /未决选择/, /责任或资源冲突/, /计划外共享写入/, /范围漂移/, /停止并返回证据/);
       assert.doesNotMatch(body, /[、，]共享写入或范围漂移时停止/);
       if (id === 'write_high') {
         assertOrdinaryWriter(body);
-        assert.throws(() => assertOrdinaryWriter(body.replace('停止并交回主代理派发', '可直接代替')), assert.AssertionError);
+        assert.throws(() => assertOrdinaryWriter(body.replace('交回主代理派发', '可直接代替')), assert.AssertionError);
         assert.throws(() => assertOrdinaryWriter(body + '共享状态可补齐授权后写入。'), assert.AssertionError);
       } else {
         assertRule(body, /负责/, /受保护写入/, /共享状态处理/, /集成/);
-        assertRule(body, /共享状态/, /向主代理说明风险/, /补齐.*授权/, /回滚/, /验收/, /停止条件/);
+        assertRule(body, /共享状态/, /向主代理说明风险/, /确认授权/, /回滚/, /验收/, /停止条件/);
         assertRule(body, /按计划串行写入共享文件、数据或外部状态/);
       }
     }
@@ -1052,7 +1066,12 @@ test('the shared review checklist bounds investigation and verification to actua
 
 function assertReviewScope(body, id, label) {
   assert.doesNotMatch(body, legacyGate, label);
-  assertRule(body, /始终只读/, /禁止写入/, /改变外部状态/);
+  assert.match(body, /始终只读|只读处理|只读负责/, label);
+  if (id === 'review_xhigh') {
+    assert.match(body, /高影响本身不触发升级/);
+    assertRule(body, /证据不足/, /冲突/, /根因未明时不定案/, /补证需求/);
+  }
+  assertRule(body, /禁止写入/, /改变外部状态/);
   assert.match(body, /禁止[^。]*派生子代理|不得[^。]*转交给子代理/, label);
   assertRule(body, /`implementation-review`/, /实施检查清单/, /专项核查.*对应协议/);
   assertRule(body, /缺少.*清单/, /协议/, /范围不明/, /交回主代理/);
@@ -1063,16 +1082,34 @@ function assertReviewScope(body, id, label) {
 function assertPreReviewScope(body, preset, id, label) {
   assert.match(body, /复用有效证据[^。]*只补分配的缺口[^。]*查清即停/, label);
   assert.match(body, /误派(?:正式|独立)复审或终审[^。]*增量复评[^。]*交回主代理[^。]*不出具通过结论/, label);
+  assertRule(body, /未经核实的线索/, /不定性为缺陷或漏洞/);
+  if (id === 'forensics_high') {
+    assertRule(body, /发现遗漏或新风险/, /沿影响范围扩查/);
+    assertRule(body, /仅在证据矛盾/, /根因仍未证实/, /可靠验证标准/, /受约束重设计/, /范围受限的重新设计/);
+  }
+  if (id === 'flash_low') {
+    assertRule(body, /禁止写入/, /改变外部状态/, /派生子代理/);
+    assertRule(body, /建议升级/, /取证/, /不自行深挖/);
+  }
   if (preset === 'ds' && id === 'flash_high') {
     assertRule(body, /误派正式复审或终审/, /交回主代理另派符合职责的全新实例/, /不出具通过结论/);
   }
 }
 
+test('GPT scan stays read-only and escalates beyond a small scope', async () => {
+  const body = await readFile(path.join(presetGptRoles, 'scan_low.md'), 'utf8');
+  assertRule(body, /只读/, /单文件/, /小范围/);
+  assertRule(body, /证据不足/, /建议升级/, /不深挖复杂调用链/);
+  assertRule(body, /禁止写入/, /改变外部状态/, /派生子代理/);
+});
+
 test('pre-review roles return misrouted review requests without signing off', async () => {
   for (const [preset, roles] of Object.entries(preReviewRoles)) {
     for (const id of Object.keys(roles)) {
       const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
-      assertPreReviewScope(body, preset, id, `${preset}/${id}`);
+      const check = text => assertPreReviewScope(text, preset, id, `${preset}/${id}`);
+      check(body);
+      assert.throws(() => check(body.replace('不出具通过结论', '可出具通过结论')), assert.AssertionError);
     }
   }
 });
@@ -1210,156 +1247,47 @@ test('POSIX installer has no compatibility or legacy-removal surface', async () 
   assert.match(text, /source_model_provider_settings=/);
 });
 
-test('system index links the platform guides and preserves shell and process boundaries', async () => {
-  const index = await readFile(path.join(systemDocsDir, 'README.md'), 'utf8');
-  const links = [...index.matchAll(/\]\(([^)#]+\.md)\)/g)].map(match => match[1]).sort();
-  assert.deepEqual(links, ['linux.md', 'macos.md', 'rg.md', 'ssh.md', 'windows.md']);
-  assert.deepEqual((await readdir(systemDocsDir)).sort(), ['README.md', ...links]);
-  assertRule(index, /只停止本任务启动/, /核对命令行/);
-  const windows = await readFile(path.join(systemDocsDir, 'windows.md'), 'utf8');
-  assertRule(markdownSection(windows, '默认环境'), /267/, /Test-Path -LiteralPath/, /工作目录/);
-  assertRule(windows, /Shell 边界/, /只转换一次路径/, /\/c\//, /\/mnt\/c\//);
-  assertRule(windows, /原生程序/, /立即检查/, /\$LASTEXITCODE/);
-});
-
-test('PowerShell git status example distinguishes launch failure, nonzero exit and success', { skip: process.platform !== 'win32' }, async () => {
-  const windows = await readFile(path.join(systemDocsDir, 'windows.md'), 'utf8');
-  const example = markdownSection(windows, 'PowerShell 调用').match(/```powershell\r?\n([\s\S]*?)```/)?.[1];
-  assert.ok(example);
-  const runExample = setup => runResult('pwsh.exe', ['-NoProfile', '-Command', [
-    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
-    "$ErrorView = 'NormalView'",
-    '& $env:ComSpec /d /c exit 0',
-    setup,
-    example,
-  ].join('\n')], { cwd: repository, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
-
-  const missing = await runExample("$env:Path = ''");
-  assert.match(missing.stderr, /CommandNotFoundException/);
-  assert.match(missing.stderr, /git\.exe/);
-  assert.notEqual(missing.code, 0, missing.stderr);
-
-  const failed = await runExample("$env:GIT_DIR = 'shared/docs/system/windows.md'");
-  assert.notEqual(failed.code, 0);
-  assert.match(failed.stderr, /git status 失败，退出码 128/);
-
-  const success = await runExample('');
-  assert.equal(success.code, 0, success.stderr);
-  assert.ok(success.stdout.trimEnd().split(/\r?\n/).length <= 10);
-});
-
-test('PowerShell examples select one executable when PATH contains multiple copies', { skip: process.platform !== 'win32' }, async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'command-paths-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = ['first', 'second'].map(dir => path.join(root, dir));
-  const tools = ['rg', 'ssh', 'scp'];
-  for (const dir of dirs) {
-    await mkdir(dir);
-    for (const tool of tools) await writeFile(path.join(dir, tool + '.exe'), '');
-  }
-  const docs = await Promise.all(['rg.md', 'ssh.md'].map(name => readFile(path.join(systemDocsDir, name), 'utf8')));
-  // Exercise just the path lookups, never the upload, network or installation commands.
-  const lookups = docs.join('\n').match(/^\$(?:rg|ssh|scp)Path = @?\(Get-Command [a-zA-Z. -]+\)(?:\[\d+\])?\.Source$/gm);
-  assert.equal(lookups?.length, tools.length);
-  const result = await runResult('pwsh.exe', ['-NoProfile', '-Command', [
-    "$ErrorActionPreference = 'Stop'",
-    '$env:Path = $env:TEST_PATHS',
-    ...lookups,
-    ...tools.map(tool => `if ($${tool}Path -isnot [string] -or $${tool}Path -ne (Join-Path $env:FIRST_DIR '${tool}.exe')) { throw '${tool}' }`),
-  ].join('\n')], { env: { ...process.env, TEST_PATHS: dirs.join(path.delimiter), FIRST_DIR: dirs[0] } });
-  assert.equal(result.code, 0, result.stderr);
-});
-
-test('SSH follows the remote platform and scopes POSIX syntax to the Windows example', async () => {
-  const text = await readFile(path.join(systemDocsDir, 'ssh.md'), 'utf8');
-  assertRule(markdownSection(text, '连接与认证'), /远端/, /操作系统|平台/, /Shell/);
-  assertRule(markdownSection(text, 'Windows 跨系统示例'), /本地.*PowerShell 7/, /远端.*Linux/, /macOS/, /POSIX Shell/);
-});
-
-test('Windows SSH and SCP examples inherit the port unless explicitly set', async () => {
-  const template = await readFile(path.join(systemDocsDir, 'ssh.md'), 'utf8');
-  const commands = [...template.matchAll(/```powershell\r?\n([\s\S]*?)```/g)].map((match) => match[1]).join('\n');
-  assert.match(commands, /^\$port = \$null\b/m);
-  assert.match(commands, /^\$commonOptions = .*'StrictHostKeyChecking=yes'/m);
-  assert.match(commands, /^\$commonOptions = .*'BatchMode=yes'/m);
-  for (const client of ['ssh', 'scp']) {
-    assert.ok(commands.includes('$' + client + 'Options = $commonOptions'));
-  }
-  const guard = commands.match(/if \(\$null -ne \$port\) \{([^}]+)\}/);
-  assert.ok(guard, 'port flags require an explicit port');
-  assert.match(guard[1], /\$sshOptions \+= @\('-p', "\$port"\)/);
-  assert.match(guard[1], /\$scpOptions \+= @\('-P', "\$port"\)/);
-  assert.doesNotMatch(commands.replace(guard[0], ''), /['"]-[pP]['"]/);
-  assert.match(commands, /& \$sshPath @sshOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
-  assert.match(commands, /& \$scpPath @scpOptions [^\n]+\nif \(\$LASTEXITCODE -ne 0\) \{ throw /);
-});
-
-test('PowerShell ripgrep verification reports a path only after a successful launch', { skip: process.platform !== 'win32' }, async t => {
-  const text = await readFile(ripgrepDoc, 'utf8');
-  const example = markdownSection(text, '复验').match(/```powershell\r?\n([\s\S]*?)```/)?.[1];
-  assert.ok(example);
-  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'rg-check-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const executable = path.join(root, 'rg.exe');
-  const verify = () => runResult('pwsh.exe', ['-NoProfile', '-Command', [
-    "$ErrorView = 'NormalView'",
-    '& $env:ComSpec /d /c exit 0',
-    '$env:Path = $PWD.Path',
-    example,
-  ].join('\n')], { cwd: root });
-
-  const missing = await verify();
-  assert.match(missing.stderr, /CommandNotFoundException/);
-  assert.notEqual(missing.code, 0, missing.stderr);
-  assert.equal(missing.stdout.trim(), '');
-
-  await writeFile(executable, '');
-  const broken = await verify();
-  assert.match(broken.stderr, /ResourceUnavailable|ApplicationFailedException/);
-  assert.notEqual(broken.code, 0, broken.stderr);
-  assert.equal(broken.stdout.trim(), '');
-
-  await cp(process.execPath, executable);
-  const success = await verify();
-  assert.equal(success.code, 0, success.stderr);
-  assert.deepEqual(success.stdout.trim().split(/\r?\n/), [process.version, executable]);
-});
-
-test('ripgrep install examples surface failures before the next command', async () => {
-  const text = await readFile(ripgrepDoc, 'utf8');
-  const packages = markdownSection(text, '使用包管理器');
-  assertRule(packages, /安装失败即停/, /不能.*覆盖失败/);
-  assert.match(packages, /brew install ripgrep && rg --version && command -v rg/);
-  assert.match(packages, /apt-get update && sudo apt-get install -y ripgrep && rg --version && command -v rg/);
-  assert.match(markdownSection(text, '复验'), /& \$rgPath --version\s+if \(\$LASTEXITCODE -ne 0\) \{ throw /);
-  const download = markdownSection(text, '直接下载');
-  assertRule(download, /逐步检查退出码/, /解析版本前先确认请求成功/);
-  assert.match(download, /下载失败即停/);
-  assert.doesNotMatch(text, /\$\(basename[^\n]*\$\(curl|\$expected_hash，/);
-});
-
-test('direct ripgrep releases require a matching SHA-256 before extraction on every platform', async () => {
-  const download = markdownSection(await readFile(ripgrepDoc, 'utf8'), '直接下载');
-  assertRule(download, /同一版本/, /压缩包/, /\.sha256/);
-  assertRule(download, /完整包名/, /64 位十六进制 SHA-256/);
-  assertRule(download, /校验工具不可用/, /摘要缺失/, /格式无效/, /不一致时停止/);
-  const [checks] = download.split(/解压|Expand-Archive|tar -x/);
-  assert.match(checks, /仅校验一致后才$/);
-  assert.match(checks, /Windows .*Get-FileHash .*?-Algorithm SHA256/);
-  assert.match(checks, /macOS .*shasum -a 256/);
-  assert.match(checks, /Linux .*sha256sum .*shasum -a 256/);
-});
-
 test('shared instruction and skill bases are host-agnostic', async () => {
   const baseText = await readFile(baseAgents, 'utf8');
   assert.doesNotMatch(baseText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
   assert.match(baseText, /<GLOBAL_HOME>/);
-  assert.match(baseText, /保持正常语义/);
   const skillText = await readFile(skillBase, 'utf8');
   assert.doesNotMatch(skillText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
   assert.match(skillText, /<!-- preset-roles -->/);
   assert.match(skillText, /宿主负责子代理/);
   assert.match(skillText, /承担写入职责的角色/);
+});
+
+test('cross-skill guide maps each shared skill to its own source', async () => {
+  const guide = await readFile(path.join(repository, 'shared', 'skills', 'README.md'), 'utf8');
+  const names = ['orchestrate-model-workflow', ...sharedSkillNames].sort();
+  const links = Array.from(guide.matchAll(/\[\x60([\w-]+)\x60\]\(([\w-]+)\/SKILL\.md\)/g));
+  assert.deepEqual(links.map(([, name]) => name).sort(), names);
+  for (const [, name, dir] of links) {
+    assert.equal(dir, name);
+    assert.equal((await readSkill(dir)).match(/^name: (.+)$/m)?.[1], name);
+  }
+});
+
+test('cross-skill cases keep prompts, later turns and evaluation criteria separate', async () => {
+  const dir = path.join(repository, 'tests', 'fixtures', 'cross-skill');
+  const cases = JSON.parse(await readFile(path.join(dir, 'behavior-cases.json'), 'utf8'));
+  const guide = await readFile(path.join(dir, 'README.md'), 'utf8');
+  const ids = new Set();
+  const messages = list => Array.isArray(list) && list.length > 0 &&
+    list.every(value => typeof value === 'string' && value.trim());
+  for (const { id, prompt, followups, expected } of cases) {
+    assert.match(id, /^[a-z]+(?:-[a-z]+)*$/);
+    assert.ok(!ids.has(id), id);
+    ids.add(id);
+    assert.ok(messages([prompt]) && messages(expected), id);
+    if (followups !== undefined) assert.ok(messages(followups), id);
+    assert.ok(guide.includes('`' + id + '`'), id);
+  }
+  assert.ok(cases.some(item => item.followups?.length > 1));
+  for (const [, id] of guide.matchAll(/`([a-z]+(?:-[a-z]+)+)`/g)) {
+    assert.ok(ids.has(id), id);
+  }
 });
 
 // 独立代理只读取 behavior-cases.json 中的 prompt，用 expected 人工核对选测结果。
@@ -1372,7 +1300,10 @@ test('test strategy skill references resolve and installers register it', async 
   const scenarios = await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8');
   assert.match(scenarios, /定向命令。能定位时无需.*询问 flow id/);
   assert.match(scenarios, /禁止连接生产或共享开发数据/);
-  assertRule(decisions, /设计阶段/, /TLA\+/, /TLC/, /\]\(references\/formal-verification\.md\)/);
+  assertRule(decisions, /关键不变量/, /可控测试难以覆盖/, /设计阶段/, /TLA\+/, /TLC/, /\]\(references\/formal-verification\.md\)/);
+  const performance = await readFile(path.join(skillDir, 'references', 'performance-tests.md'), 'utf8');
+  assertRule(performance, /冷启动/, /每轮/, /核实冷态/);
+  assertRule(performance, /仅稳态/, /预热/);
   assertRule(decisions, /输入/, /操作序列/, /属性测试/, /\]\(references\/property-based-tests\.md\)/);
   assertRule(decisions, /并发测试/, /故障注入/, /恢复与一致性验证/, /\]\(references\/concurrency-and-recovery\.md\)/);
   const formal = await readFile(path.join(skillDir, 'references', 'formal-verification.md'), 'utf8');
@@ -1404,6 +1335,65 @@ test('test strategy skill references resolve and installers register it', async 
   assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 2, 'both install.sh client profiles must register test-strategy');
   const powerText = await readFile(powerInstaller, 'utf8');
   assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 2, 'both install.ps1 client profiles must register test-strategy');
+});
+
+async function assertSkillReferences(name) {
+  const dir = path.join(repository, 'shared', 'skills', name);
+  const skill = await readSkill(name);
+  const refs = await readdir(path.join(dir, 'references'));
+  assert.ok(refs.length > 0);
+  for (const ref of refs) {
+    assert.ok(skill.includes(`](references/${ref})`), `unreachable reference: ${ref}`);
+  }
+  for (const file of ['SKILL.md', ...refs.map(ref => path.join('references', ref))]) {
+    const content = await readFile(path.join(dir, file), 'utf8');
+    for (const [, link] of content.matchAll(/\]\(([^)]+\.md)\)/g)) {
+      const target = path.resolve(dir, path.dirname(file), link);
+      assert.ok((await readFile(target, 'utf8')).trim(), `empty link target in ${file}: ${link}`);
+    }
+  }
+}
+
+for (const name of ['project-exploration', 'technical-design']) {
+  test(`${name.replaceAll('-', ' ')} is opt-in, registered for both clients and resolves its guidance`, async () => {
+    await assertSkillReferences(name);
+    const skill = await readSkill(name);
+    assert.equal(skill.match(/^name: (.+)$/m)?.[1], name);
+    assert.match(skill.match(/^description: (.+)$/m)?.[1], /仅在用户明确要求.*普通开发.*不触发/);
+    const ps = await readFile(powerInstaller, 'utf8');
+    const sh = await readFile(posixInstaller, 'utf8');
+    assert.equal(ps.split("Name = '" + name + "'").length - 1, 2);
+    assert.equal(sh.split(' ' + name + ':shared').length - 1, 2);
+  });
+}
+
+test('requirements analysis keeps ordinary work separate and resolves its guidance', async () => {
+  const name = 'requirements-analysis';
+  await assertSkillReferences(name);
+  const global = await readFile(baseAgents, 'utf8');
+  assertRule(markdownSection(global, '沟通与决策'), /已确认需求/, /不把建议/, /假设/, /实现选择/, /擅自转化为需求/);
+  assertRule(markdownSection(global, '协作与验证'), /仅在用户明确要求时/, /专项需求分析/, /`requirements-analysis`/);
+  const description = (await readSkill(name)).match(/^description: (.+)$/m)?.[1];
+  assert.match(description, /普通开发.*审核已有方案.*不触发/);
+});
+
+test('refactoring exposes its references on demand and resolves local guidance', async () => {
+  await assertSkillReferences('refactoring');
+});
+
+test('performance diagnosis exposes its references on demand and resolves local guidance', async () => {
+  await assertSkillReferences('performance-diagnosis');
+});
+
+test('debugging diagnosis is available to both clients and resolves local guidance', async () => {
+  const name = 'debugging-diagnosis';
+  await assertSkillReferences(name);
+  const global = await readFile(baseAgents, 'utf8');
+  assert.ok(markdownSection(global, '协作与验证').includes('`' + name + '`'));
+  const ps = await readFile(powerInstaller, 'utf8');
+  const sh = await readFile(posixInstaller, 'utf8');
+  assert.equal(ps.split("Name = '" + name + "'").length - 1, 2);
+  assert.equal(sh.split(' ' + name + ':shared').length - 1, 2);
 });
 
 test('security audit skill is guidance-first, attacker-oriented, and evidence-gated', async () => {
@@ -1525,6 +1515,9 @@ for (const platform of ['PowerShell', 'POSIX']) {
       const original = 'model_reasoning_effort = "ultra"\r\nsandbox_mode = "read-only"\r\n[model_providers.local]\r\nrequest_max_retries = 2\r\n';
       await writeFile(config, original);
       await writeFile(path.join(target, 'AGENTS.md'), 'previous rules');
+      const oldDocs = path.join('docs', 'system', 'README.md');
+      await mkdir(path.dirname(path.join(target, oldDocs)), { recursive: true });
+      await writeFile(path.join(target, oldDocs), 'previous system docs');
       const customReview = path.join(target, 'skills', 'review');
       await mkdir(customReview, { recursive: true });
       await writeFile(path.join(customReview, 'SKILL.md'), 'custom review');
@@ -1535,9 +1528,10 @@ for (const platform of ['PowerShell', 'POSIX']) {
       assert.equal(await readFile(path.join(customReview, 'SKILL.md'), 'utf8'), 'custom review');
       const backups = path.join(target, 'backups');
       const [backup] = await readdir(backups);
+      assert.equal(await readFile(path.join(backups, backup, oldDocs), 'utf8'), 'previous system docs');
       assert.equal(await readFile(path.join(backups, backup, 'AGENTS.md'), 'utf8'), 'previous rules');
       assert.ok(!(await readdir(path.join(backups, backup))).includes('config.toml'));
-      await assertInstalledGlobalInstructions(target);
+      await assertInstalledGlobalInstructions(target, 'codex');
       const workflow = await readFile(path.join(target, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
       await assertInstalledGptRoles(target, workflow);
       await assertSharedSkillsDeployed(path.join(target, 'skills'), 'codex');
@@ -1594,8 +1588,8 @@ for (const platform of ['PowerShell', 'POSIX']) {
       assert.match(output, /^multi_agent_v2 = true$/m);
       const provider = output.split('[model_providers.demo]')[1].split('[custom.')[0];
       assert.doesNotMatch(provider, /^["'](?:request_|stream_)/m);
-      assert.match(provider, /^request_max_retries = 120$/m);
-      assert.match(provider, /^stream_max_retries = 120$/m);
+      assert.match(provider, /^request_max_retries = 100$/m);
+      assert.match(provider, /^stream_max_retries = 100$/m);
       assert.match(provider, /^stream_idle_timeout_ms = 300000$/m);
       const duplicate = '[model_providers.demo]\nrequest_max_retries = 1\n"request_max_retries" = 2\n';
       await writeFile(config, duplicate);
@@ -1685,17 +1679,17 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     );
     await assertInstalledGptRoles(codexHome, installed);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
-    await assertInstalledGlobalInstructions(codexHome);
+    await assertInstalledGlobalInstructions(codexHome, 'codex');
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /keep_me = "untouched"/);
     assert.match(config, /"custom\.setting" = "root quoted"/);
     assert.match(config, /"\/Users\/example\/project" = "cursor"/);
     assert.match(config, /"part=key" = "equals"/);
     assert.match(config, /"gpt-5\.5" = true/);
-    assert.match(config, /\[model_providers\.local\][\s\S]*request_max_retries = 120[\s\S]*stream_max_retries = 120[\s\S]*stream_idle_timeout_ms = 300000[\s\S]*websocket_connect_timeout_ms = 15000/);
+    assert.match(config, /\[model_providers\.local\][\s\S]*request_max_retries = 100[\s\S]*stream_max_retries = 100[\s\S]*stream_idle_timeout_ms = 300000[\s\S]*websocket_connect_timeout_ms = 15000/);
     assert.match(config, /\[hooks\.state\."browser@openai-bundled:plugin\.json#hooks\[0\]:stop:0:0"\]\r?\nenabled = true/);
     assert.match(config, /\[\[skills\."configured\[0\]#example"\]\]\r?\npath = "local"/);
-    assert.match(config, /\[model_providers\."local\[0\]#example"\][\s\S]*request_max_retries = 120[\s\S]*websocket_connect_timeout_ms = 15000/);
+    assert.match(config, /\[model_providers\."local\[0\]#example"\][\s\S]*request_max_retries = 100[\s\S]*websocket_connect_timeout_ms = 15000/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1830,7 +1824,7 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     );
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     await assertInstalledGptRoles(codexHome, installed);
-    await assertInstalledGlobalInstructions(codexHome);
+    await assertInstalledGlobalInstructions(codexHome, 'codex');
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /^model = "gpt-6\.3-astra"$/m);
     assert.doesNotMatch(config, /^max_depth\s*=/m);
@@ -1861,7 +1855,7 @@ test('POSIX installer preserves safe quoted TOML keys', async (t) => {
     assert.match(config, /^model = "gpt-6\.3-astra"$/m);
     assert.match(config, /\[hooks\.state\."browser@openai-bundled:plugin\.json#hooks\[0\]:stop:0:0"\]\nenabled = true/);
     assert.match(config, /\[\[skills\."configured\[0\]#example"\]\]\npath = "local"/);
-    assert.match(config, /\[model_providers\."local\[0\]#example"\][\s\S]*request_max_retries = 120[\s\S]*websocket_connect_timeout_ms = 15000/);
+    assert.match(config, /\[model_providers\."local\[0\]#example"\][\s\S]*request_max_retries = 100[\s\S]*websocket_connect_timeout_ms = 15000/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1940,7 +1934,7 @@ test('POSIX installer normalizes parent segments without rejecting a safe explic
     const reportedHome = result.stdout.match(/Codex configuration installed in: (\S+)/)?.[1] ?? '';
     const styleInsensitive = (value) => value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, '/$1').toLowerCase();
     assert.equal(styleInsensitive(reportedHome), styleInsensitive(codexHome), result.stdout);
-    assert.match(await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8'), /保持正常语义/);
+    await assertInstalledGlobalInstructions(codexHome, 'codex');
     assert.equal(await readdir(path.join(cwd, 'unused')).catch(() => null), null);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -2006,7 +2000,7 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
       env: { ...process.env, USERPROFILE: profileHome, ZCODE_HOME: zcodeHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    await assertInstalledGlobalInstructions(zcodeHome);
+    await assertInstalledGlobalInstructions(zcodeHome, 'zcode');
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
     assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
@@ -2053,7 +2047,7 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
       env: { ...process.env, HOME: profileHome, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    await assertInstalledGlobalInstructions(zcodeHome);
+    await assertInstalledGlobalInstructions(zcodeHome, 'zcode');
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
     assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
@@ -2216,7 +2210,7 @@ test('POSIX zcode installer resolves ds local model bindings', async (t) => {
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /rendered 7 roles\./);
     assert.doesNotMatch(result.stdout, /provider variants/);
-    await assertInstalledGlobalInstructions(zcodeHome);
+    await assertInstalledGlobalInstructions(zcodeHome, 'zcode');
     await assertInstalledWorkflowRoles(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
     for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');

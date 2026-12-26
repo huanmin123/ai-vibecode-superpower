@@ -1,0 +1,6 @@
+interface:
+  display_name: "项目理解与遗留系统接手"
+  short_description: "复用已有探索结果，梳理项目结构、业务链路、历史设计和变更影响"
+  default_prompt: "使用 $project-exploration 帮我接手这个项目，复用已有资料，说明核心业务、关键入口和修改时需要留意的依赖。"
+policy:
+  allow_implicit_invocation: true

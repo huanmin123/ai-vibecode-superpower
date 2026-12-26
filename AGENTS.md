@@ -1,6 +1,6 @@
 # ai-vibecode-superpower
 
-本仓库维护可安装的 Codex 与 ZCode 全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`，全局指令与工作流 skill 以 `shared/` 共享正文为准；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
+本仓库维护可安装的 Codex 与 ZCode 全局配置、agent role 与 standalone skills；共享 skills、角色预设与行为规范放在 `shared/`，全局指令与工作流 skill 以 `shared/` 共享正文为准；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
 
 ## 提示词与文档写作
 
@@ -20,16 +20,14 @@
 
 ## 权威来源
 
-- 两个宿主共用[全局行为规范](shared/global-instructions.md)、[系统命令索引](shared/docs/system/README.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
+- 两个宿主共用[全局行为规范](shared/global-instructions.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
 - 工作流路由、交接与验收见[工作流 skill](shared/skills/orchestrate-model-workflow/SKILL.md)。Codex 专属技能资产在 [skill-assets/](codex-global-config/skill-assets/)。
 - 各预设的模型绑定和专有正文在[预设目录](shared/roles/presets/)，跨预设共用的正文在[共享角色正文](shared/roles/bodies/)。schema、同步方式与宿主翻译见[角色规范](shared/roles/README.md)。
 - 安装参数与合并行为以 [Windows 安装器](install.ps1)和 [macOS/Linux 安装器](install.sh)为准。
 
 ## 文档维护
 
-- `shared/global-instructions.md` 维护跨项目的行为与授权边界。通用命令约定归共享索引，平台文档补充各平台的语法、工具安装和排障。
-- 新增或修改命令文档时，写清适用条件、预检、可核对的成功证据和失败边界；按风险保留必要的平台差异，不用抽象措辞替代可执行说明。
-- 新增平台或工具文档时，在共享索引登记适用条件。
+- `shared/global-instructions.md` 维护跨项目的行为与授权边界。宿主特有的终端约定由各自的 `docs/` 维护。
 - 不在公开规范中保存主机地址、账号、密钥、令牌、生产连接信息或其他敏感事实。
 
 ## 修改与验证

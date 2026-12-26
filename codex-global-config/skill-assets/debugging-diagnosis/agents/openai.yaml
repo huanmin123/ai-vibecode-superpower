@@ -1,0 +1,6 @@
+interface:
+  display_name: "疑难问题诊断"
+  short_description: "定位难复现、证据矛盾或反复修复无效的故障，区分根因和验证问题"
+  default_prompt: "使用 $debugging-diagnosis 排查这个反复出现的问题，核对之前的修复为什么没生效，先只查原因。"
+policy:
+  allow_implicit_invocation: true

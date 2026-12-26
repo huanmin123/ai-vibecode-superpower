@@ -1,6 +1,6 @@
 # ai-vibecode-superpower
 
-给 Codex 和 ZCode 安装一套共享的开发规范、协作角色和技能。使用时，在项目中说明目标、范围和验收条件即可。
+给 Codex 和 ZCode 安装一套共享的开发规范、协作角色和技能。使用时，在项目中说明目标、范围和验收条件即可。想知道该用哪个技能，可以直接看[场景与示例](shared/skills/README.md)。
 
 | 任务 | 交付方式 |
 | --- | --- |
@@ -15,7 +15,7 @@
 
 在仓库根目录，按客户端和平台选择一条命令。Windows 使用 PowerShell 7，macOS 和 Linux 使用 `sh`。
 
-- 日常文本搜索优先用 `rg`（ripgrep），也可使用已有工具。`agent-toolchain` 的 POSIX 脚本执行 `configure` 时需要 `rg`，缺失时见[安装说明](shared/docs/system/rg.md)。
+- `agent-toolchain` 的 POSIX 脚本执行 `configure` 时需要 `rg`（ripgrep）。
 - 安装器会先备份再替换全局 `AGENTS.md`、`docs/` 和受管角色、技能。安装前请核对这些位置的自定义内容。安装失败时会尝试从本次备份恢复。
 - 如仍使用本项目的旧版 Codex 插件，请先自行卸载。当前安装器不迁移或清理旧版插件、技能、缓存或状态。
 - 旧版 `review` 已更名为 `implementation-review`。升级后若仍看到旧入口，确认 `skills/review/` 来自本项目并保留自定义内容后，可将该目录移到 `skills/` 之外。
@@ -66,16 +66,6 @@ ds_flash  = "<your-deepseek-provider>/<your-deepseek-model>"
 
 ## 可选能力
 
-写计划或开发时不会自动审核需求。需要时可以直接说“审核一下这个开发计划，看看哪里可以简化”。已完成的改动可以说“复审这次改动，只列问题，不改文件”。需要快速安全检查时，可以说“对这次改动做快速安全审计”。
-
-| 技能 | 适用场景 |
-| --- | --- |
-| [`agent-toolchain`](shared/skills/agent-toolchain/SKILL.md) | 接入、升级或维护 CodeGraph 和 RTK。接入后日常开发无需反复调用 |
-| [`requirements-review`](shared/skills/requirements-review/SKILL.md) | 审核开发需求、技术方案或实施计划。默认只读，可明确要求深度审核或直接完善文档 |
-| [`implementation-review`](shared/skills/implementation-review/SKILL.md) | 复审已实施的代码或产物，包括上线前复审，默认只出报告 |
-| [`deep-dive-review`](shared/skills/deep-dive-review/SKILL.md) | 多轮深挖会维护台账并反复验证，默认只出报告。可指定时间或轮数上限，修复需明确授权 |
-| [`project-doc-planner`](shared/skills/project-doc-planner/SKILL.md) | 规划项目文档结构，明确设计、计划与维护职责 |
-| [`test-strategy`](shared/skills/test-strategy/SKILL.md) | 根据改动影响选择验证范围和测试方法 |
-| [`security-audit`](shared/skills/security-audit/SKILL.md) | 在授权范围内审查源码、配置、供应链或运行环境，报告证据与覆盖情况 |
+[技能选择与使用示例](shared/skills/README.md) 以退款功能为例，说明如何选择技能、怎么提问、会得到什么结果。
 
 问题或建议可加入 QQ 群 `1105515344`。

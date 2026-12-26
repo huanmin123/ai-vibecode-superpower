@@ -28,7 +28,7 @@ function run(cwd, command, args, input) {
   const result = spawnSync(command, args, { cwd, input, encoding: 'utf8', windowsHide: true, timeout: 15000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  return result.stdout;
+  return result.stdout + result.stderr;
 }
 
 const drivers = {
@@ -39,7 +39,7 @@ ${extract(sh, 'checked_toml_lines() {', 'for target_spec in')}
 source_config=template
 source_model_provider_settings=provider
 for file in *.toml; do
-    if (checked_toml_lines "$file" > checked); then
+    if (checked_toml_lines "$file" check-provider > checked); then
         merge_managed_config checked "$file.out"
         checked_toml_lines "$file.out" > /dev/null
     else
@@ -65,6 +65,47 @@ const hasSh = spawnSync('sh', ['-c', 'exit 0'], { windowsHide: true }).status ==
 const hasPwsh = process.platform === 'win32' || spawnSync('pwsh', ['--version']).status === 0;
 for (const [platform, merge] of Object.entries(drivers)) {
   const skip = platform === 'PowerShell' ? !hasPwsh : !hasSh;
+  test(platform + ' warns about missing provider tables only for an explicit non-OpenAI provider', { skip }, async t => {
+    const cwd = await fixture(t);
+    const file = path.join(cwd, 'input.toml');
+    const warning = /No \[model_providers\.<provider-id>\] table found/g;
+    const inputs = [
+      '',
+      'model_provider = "openai" # default',
+      String.raw`"model_provid\u0065r" = "op\u0065nai"`,
+      "model_provider = 'openai'\n[profiles.other]\nmodel_provider = 'demo'",
+      '# model_provider = "demo"\n[profiles.other]\nmodel_provider = "demo"',
+    ];
+    for (const [i, input] of inputs.entries()) await writeFile(path.join(cwd, i + '.toml'), input + '\n');
+    await writeFile(file, 'model_provider = "demo"\n[model_providers.demo]\nrequest_max_retries = 120\nstream_max_retries = 120\n');
+    assert.doesNotMatch(merge(cwd), warning);
+    for (const [i, input] of inputs.entries()) {
+      const output = await readFile(path.join(cwd, i + '.toml.out'), 'utf8');
+      for (const line of input.split('\n')) assert.ok(output.split(/\r?\n/).includes(line), line);
+      assert.doesNotMatch(output, /\[model_providers\./);
+      assert.doesNotMatch(output, /(?:request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms)\s*=/);
+    }
+    const custom = await readFile(file + '.out', 'utf8');
+    assert.match(custom, /model_provider = "demo"[\s\S]*\[model_providers\.demo\]\s+request_max_retries = 100\s+stream_max_retries = 100\b/);
+    assert.match(custom, /^stream_idle_timeout_ms = 300000$/m);
+    assert.match(custom, /^websocket_connect_timeout_ms = 15000$/m);
+    await writeFile(file, '"model_provider" = "demo" # missing\n');
+    assert.equal(merge(cwd).match(warning)?.length, 1);
+  });
+
+  test(platform + ' leaves existing OpenAI retry and timeout settings alone', { skip }, async t => {
+    const cwd = await fixture(t);
+    for (const [i, id] of ['openai', '"op\\u0065nai"'].entries()) {
+      await writeFile(path.join(cwd, i + '.toml'), 'model_provider = "openai"\n[model_providers.' + id + ']\nrequest_max_retries = 2\n');
+    }
+    assert.doesNotMatch(merge(cwd), /No \[model_providers/);
+    for (const i of [0, 1]) {
+      const output = await readFile(path.join(cwd, i + '.toml.out'), 'utf8');
+      assert.match(output, /^request_max_retries = 2$/m);
+      assert.doesNotMatch(output, /stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms/);
+    }
+  });
+
   test(platform + ' enables multi-agent V2 without replacing existing feature options', { skip }, async t => {
     if (!hasTomllib) return t.skip('Python tomllib is unavailable');
     const cwd = await fixture(t);
@@ -177,7 +218,7 @@ websocket_connect_timeout_ms = 0
 
 test('POSIX checks every source under a path containing spaces', { skip: !hasSh }, async t => {
   const cwd = await fixture(t);
-  const names = ['presets_root', 'source_docs', 'source_system_docs', 'source_instructions', 'shared_skills',
+  const names = ['presets_root', 'source_docs', 'source_instructions', 'shared_skills',
     'skill_assets_dir', 'source_config', 'source_model_provider_settings'];
   for (const name of names) await mkdir(path.join(cwd, 'source ' + name));
   const output = run(cwd, 'sh', ['-s'], `

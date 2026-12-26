@@ -1,0 +1,6 @@
+interface:
+  display_name: "代码重构与技术债治理"
+  short_description: "判断哪些技术债值得治理，选择能降低维护成本并保持业务行为的改法"
+  default_prompt: "使用 $refactoring 只读评估当前模块的技术债，说明哪些值得现在重构、哪些应保留，以及如何验证行为不变。"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "需求分析与业务方案设计"
+  short_description: "从想法梳理业务目标、本期范围和验收条件，延续多轮讨论中的决定"
+  default_prompt: "使用 $requirements-analysis 结合项目现状梳理我的想法，说明本期范围、关键取舍和验收条件，只追问影响方案的未决问题。"
+policy:
+  allow_implicit_invocation: true

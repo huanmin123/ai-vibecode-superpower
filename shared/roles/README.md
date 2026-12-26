@@ -188,6 +188,8 @@ sandbox_mode = "<readonly 推导或显式值>"
 | 外部预设 | `& .\install.ps1 -Client zcode -Preset zcode-ds -External` | `sh ./install.sh zcode --external zcode-ds` |
 | 指定目录 | `& .\install.ps1 -Client zcode -Preset D:\my-presets\deepseek` | `sh ./install.sh zcode ./my-presets/deepseek` |
 
+Codex 顶层 `model_provider` 未设置或为 `openai` 时，内置 OpenAI 沿用客户端默认值，安装器不为它写入重试和超时设置。已有自定义 API 提供商表按[配置模板](../../codex-global-config/model-provider-settings.toml)更新，请求和流式重试上限均为 100 次。仅当指定了其他提供商且没有任何自定义提供商表时，才提示已跳过这些设置。
+
 Codex 使用 `-SkipConfig` 或 `--skip-config` 时，`config.toml` 不参与安装和备份，原先不存在时也不创建。其他安装目标照常更新。
 
 外部来源使用 `~/.ai-vibecode-superpower/presets/`。目录不存在时会创建并打印路径。交互选择时若没有可用预设，安装器会给出复制内置预设的示例命令并退出。

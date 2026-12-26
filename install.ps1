@@ -832,7 +832,7 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues 
             if ($arrayDepth -lt 0 -or $inlineDepth -lt 0) { break }
         }
         if ($basic -or $literal -or $arrayDepth -ne 0 -or $inlineDepth -ne 0) { throw "Unsupported TOML value syntax in $Path" }
-        if ($i -lt $Value.Length) { return ' ' + $Value.Substring($i) }
+        if ($i -lt $Value.Length) { return $Value.Substring($i) }
     }
     # TOML 名称按字符精确匹配，PowerShell 的语言比较会忽略零宽字符。
     $tables = 'agents','features'
@@ -842,6 +842,8 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues 
     $providerKeys = 'request_max_retries','stream_max_retries','stream_idle_timeout_ms','websocket_connect_timeout_ms'
     $section = 'root'
     $provider = $false
+    $providerFound = $false
+    $nonDefaultProvider = $false
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in [IO.File]::ReadLines($Path)) {
         $trimmed = $line.Trim()
@@ -869,8 +871,14 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues 
                 if ($v2Header) { throw "Repeated TOML table features.multi_agent_v2 in $Path" }
                 $v2Header = $true
                 $section = 'features.multi_agent_v2'
-            } elseif ($provider -or ($single -and $tables.Contains($first))) {
-                $section = if ($provider) { "model_providers.$($table.Parts[1])" } else { $first }
+            } elseif ($provider -and 'openai'.Equals($second)) {
+                $section = 'model_providers.openai'
+                $provider = $false
+            } elseif ($provider) {
+                $section = "model_providers.$($table.Parts[1])"
+                $providerFound = $true
+            } elseif ($single -and $tables.Contains($first)) {
+                $section = $first
             }
             if ($section -ne '__other__') {
                 $start = $line.IndexOf($table.Value, [StringComparison]::Ordinal)
@@ -895,6 +903,11 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues 
         $fields = $null
         if ($inlineV2) { $fields = [Collections.Generic.List[string]]::new() }
         $comment = Get-TomlValueComment $value $fields
+        if ($section -ceq 'root' -and 'model_provider'.Equals($keyIdentity)) {
+            if ($comment) { $value = $value.Substring(0, $value.Length - $comment.Length) }
+            $selected = ConvertFrom-SafeQuotedTomlKey $value.Trim()
+            $nonDefaultProvider = $null -eq $selected -or !'openai'.Equals($selected.Value)
+        }
         if ($inlineV2) {
             foreach ($field in $fields.ToArray()) {
                 $pos = Find-TomlAssignmentSeparator $field
@@ -928,12 +941,15 @@ function Read-CheckedTomlLines([string]$Path, $Comments = $null, $ManagedValues 
                 $line = "$keyIdentity=$value"
             }
             if (-not $seen.Add("$section/$keyIdentity")) { throw "Repeated managed TOML key in $($Path): $section/$keyIdentity" }
-            if ($null -ne $Comments -and $comment) { $Comments["$section/$keyIdentity"] = $comment }
+            if ($null -ne $Comments -and $comment) { $Comments["$section/$keyIdentity"] = ' ' + $comment }
         }
         $line
     }
     if ($v2Table -and $seen.Contains('features/multi_agent_v2')) { throw "Conflicting TOML setting and table for multi_agent_v2 in $Path" }
     if ($v2Table -and !$v2Header) { '[features.multi_agent_v2]' }
+    if ($null -ne $ManagedValues -and $nonDefaultProvider -and !$providerFound) {
+        Write-Warning "No [model_providers.<provider-id>] table found in $Path; skipped provider settings."
+    }
 }
 
 function Get-ManagedConfigValues([string]$Path) {
@@ -984,7 +1000,7 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
         $seen['features.multi_agent_v2'] = @{}
     }
     $seenSections = @{}
-    $section = 'root'; $providerSection = $false; $providerSeen = @{}; $providerFound = $false
+    $section = 'root'; $providerSection = $false; $providerSeen = @{}
     $flush = {
         param([string]$name)
         if ($managed.Contains($name)) {
@@ -1002,8 +1018,7 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
             $header = $table.Value
             $section = if (@('agents','features','features.multi_agent_v2').Contains($header)) { $header } else { '__other__' }
             if ($section -in @('agents','features')) { $seenSections[$section] = $true }
-            $providerSection = $table.Parts.Count -eq 2 -and 'model_providers'.Equals($table.Parts[0])
-            if ($providerSection) { $providerFound = $true }
+            $providerSection = $table.Parts.Count -eq 2 -and 'model_providers'.Equals($table.Parts[0]) -and !'openai'.Equals($table.Parts[1])
             $providerSeen = @{}
             $outputLines.Add($line); continue
         }
@@ -1021,7 +1036,6 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
     foreach ($table in 'agents','features') {
         if (-not $seenSections.ContainsKey($table)) { if ($outputLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($outputLines[$outputLines.Count - 1])) { $outputLines.Add('') }; $outputLines.Add("[$table]"); foreach ($key in $managed[$table].Keys) { $outputLines.Add("$key = $($managed[$table][$key])") } }
     }
-    if (-not $providerFound) { Write-Warning "No [model_providers.<provider-id>] table found in $Existing; skipped provider settings." }
     Set-Content -LiteralPath $Output -Value $outputLines -Encoding utf8
     [void](Read-CheckedTomlLines $Output)
 }
@@ -1051,7 +1065,6 @@ if ([string]::IsNullOrWhiteSpace($externalHome)) { throw 'USERPROFILE is not set
 $externalPresetsRoot = Join-Path $externalHome '.ai-vibecode-superpower\presets'
 $modelBindingsFile = Join-Path $externalHome '.ai-vibecode-superpower\model-bindings.toml'
 
-$sourceSystemDocs = Join-Path $root 'shared\docs\system'
 $clientProfiles = [ordered]@{
     codex = @{
         Label = 'Codex'; HomeEnv = 'CODEX_HOME'; DefaultHome = '.codex'; RoleKind = 'toml'; HostSection = 'codex'; DefaultPreset = 'gpt'; Placeholder = 'CODEX_HOME'
@@ -1062,11 +1075,17 @@ $clientProfiles = [ordered]@{
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'project-exploration'; Source = (Join-Path $root 'shared\skills\project-exploration') },
+            @{ Name = 'requirements-analysis'; Source = (Join-Path $root 'shared\skills\requirements-analysis') },
+            @{ Name = 'technical-design'; Source = (Join-Path $root 'shared\skills\technical-design') },
             @{ Name = 'requirements-review'; Source = (Join-Path $root 'shared\skills\requirements-review') },
             @{ Name = 'implementation-review'; Source = (Join-Path $root 'shared\skills\implementation-review') },
             @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
             @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
+            @{ Name = 'debugging-diagnosis'; Source = (Join-Path $root 'shared\skills\debugging-diagnosis') },
+            @{ Name = 'refactoring'; Source = (Join-Path $root 'shared\skills\refactoring') },
+            @{ Name = 'performance-diagnosis'; Source = (Join-Path $root 'shared\skills\performance-diagnosis') },
             @{ Name = 'security-audit'; Source = (Join-Path $root 'shared\skills\security-audit') }
         )
         SkillAssets = Join-Path $root 'codex-global-config\skill-assets'
@@ -1078,11 +1097,17 @@ $clientProfiles = [ordered]@{
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'project-exploration'; Source = (Join-Path $root 'shared\skills\project-exploration') },
+            @{ Name = 'requirements-analysis'; Source = (Join-Path $root 'shared\skills\requirements-analysis') },
+            @{ Name = 'technical-design'; Source = (Join-Path $root 'shared\skills\technical-design') },
             @{ Name = 'requirements-review'; Source = (Join-Path $root 'shared\skills\requirements-review') },
             @{ Name = 'implementation-review'; Source = (Join-Path $root 'shared\skills\implementation-review') },
             @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
             @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
+            @{ Name = 'debugging-diagnosis'; Source = (Join-Path $root 'shared\skills\debugging-diagnosis') },
+            @{ Name = 'refactoring'; Source = (Join-Path $root 'shared\skills\refactoring') },
+            @{ Name = 'performance-diagnosis'; Source = (Join-Path $root 'shared\skills\performance-diagnosis') },
             @{ Name = 'security-audit'; Source = (Join-Path $root 'shared\skills\security-audit') }
         )
     }
@@ -1217,7 +1242,7 @@ $homeEnvValue = [Environment]::GetEnvironmentVariable($profile.HomeEnv)
 $homePath = if ($homeEnvValue) { [IO.Path]::GetFullPath($homeEnvValue) } else { [IO.Path]::GetFullPath((Join-Path $profilePath $profile.DefaultHome)) }
 if ([string]::IsNullOrWhiteSpace($homePath) -or [IO.Path]::GetPathRoot($homePath).TrimEnd('\') -eq $homePath.TrimEnd('\')) { throw "Refusing unsafe $label home: $homePath" }
 
-foreach ($path in @($presetsRoot, $profile.Docs, $sourceSystemDocs, $profile.Instructions)) { if (-not (Test-Path -LiteralPath $path)) { throw "Missing source: $path" } }
+foreach ($path in @($presetsRoot, $profile.Docs, $profile.Instructions)) { if (-not (Test-Path -LiteralPath $path)) { throw "Missing source: $path" } }
 if ($profile.Contains('SkillAssets') -and -not (Test-Path -LiteralPath $profile.SkillAssets)) { throw "Missing source: $($profile.SkillAssets)" }
 if ($profile.Contains('SkillAssets') -and (Test-Path -LiteralPath $profile.SkillAssets -PathType Container)) {
     foreach ($asset in Get-ChildItem -LiteralPath $profile.SkillAssets -Directory) {
@@ -1235,7 +1260,6 @@ foreach ($skill in $profile.Skills) {
     if (-not (Test-Path -LiteralPath $skill.Source -PathType Container)) { throw "Missing skill: $($skill.Name)" }
     if (-not (Test-Path -LiteralPath (Join-Path $skill.Source 'SKILL.md') -PathType Leaf)) { throw "Missing SKILL.md for skill: $($skill.Name)" }
 }
-if (Test-Path -LiteralPath (Join-Path $profile.Docs 'system')) { throw "$($profile.Docs) must not contain a system/ directory; shared system docs are composed by the installer" }
 Assert-NoReparseChain $root
 Assert-NoReparse $root
 Assert-NoReparseChain $homePath
@@ -1290,7 +1314,6 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $stage 'skills') -Force | Out-Null
     Copy-Item $profile.Instructions (Join-Path $stage 'AGENTS.md')
     Copy-Item $profile.Docs (Join-Path $stage 'docs') -Recurse
-    Copy-Item $sourceSystemDocs (Join-Path $stage 'docs\system') -Recurse
     $stageAgents = Join-Path $stage 'agents'
     if ($profile.RoleKind -eq 'toml') { $stageAgents = Join-Path $stageAgents 'ai-vibecode-superpower'; New-Item -ItemType Directory -Path $stageAgents -Force | Out-Null }
     foreach ($fileName in $rendered.Files.Keys) { [IO.File]::WriteAllText((Join-Path $stageAgents $fileName), $rendered.Files[$fileName], [Text.UTF8Encoding]::new($false)) }
@@ -1317,7 +1340,7 @@ try {
     if ($SkipConfig) { Write-Host 'Skipping Codex config.toml (-SkipConfig).' }
     if ($null -ne $existingConfig) {
         if (Test-Path -LiteralPath $existingConfig) {
-            Write-Host 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and provider retries/timeouts. Use -SkipConfig to keep local settings.'
+            Write-Host 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and retries/timeouts for existing custom providers. Use -SkipConfig to keep local settings.'
         }
         Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml')
     }
