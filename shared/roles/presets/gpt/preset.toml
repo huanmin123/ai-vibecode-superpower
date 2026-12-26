@@ -1,4 +1,4 @@
-description = "GPT 预设：Codex 12 角色，gpt-6.2-sol 承担只读搜索与取证，gpt-6.3-astra 承担写入、需求评审和通用审核。"
+description = "GPT 预设：Codex 10 角色，gpt-6.2-sol 承担只读搜索与取证，gpt-6.3-astra 承担写入和代码复审。"
 
 [codex]
 
@@ -25,23 +25,6 @@ description = "只读深入取证、复杂预审与升级调查角色。"
 model_reasoning_effort = "high"
 readonly = true
 model = "gpt-6.2-sol"
-
-[[codex.role]]
-id = "requirements_review_high"
-name = "gpt_6.3_astra_requirements_review_high"
-description = "常规档专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-model_reasoning_effort = "high"
-readonly = true
-model = "gpt-6.3-astra"
-
-[[codex.role]]
-id = "requirements_review_xhigh"
-name = "gpt_6.3_astra_requirements_review_xhigh"
-body = "requirements_review_high.md"
-description = "深度档与实质争议裁决专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-model_reasoning_effort = "xhigh"
-readonly = true
-model = "gpt-6.3-astra"
 
 [[codex.role]]
 id = "review_fix"

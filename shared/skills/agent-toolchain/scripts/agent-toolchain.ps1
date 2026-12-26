@@ -52,7 +52,7 @@ function Get-PlatformName {
   $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
   switch ($architecture) {
     'x64' { return 'win32-x64' }
-    'arm64' { Fail 'Windows arm64 不受支持：RTK 0.46.0 没有官方 Windows arm64 发布资产，不能安装半套工具链' }
+    'arm64' { Fail 'Windows arm64 不受支持，当前驱动仅提供 Windows x64 的受管 RTK 资产' }
     default { Fail "不支持的 Windows 架构：$architecture" }
   }
 }

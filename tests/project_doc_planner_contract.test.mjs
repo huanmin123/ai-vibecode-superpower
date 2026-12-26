@@ -28,7 +28,8 @@ test('project doc planner defines the SDD layer boundaries', async () => {
   assert.match(skill, /waiver 只接受执行风险/);
   assert.match(skill, /API、schema、权限、UI、错误语义/);
   assertGuidance(skill, /需求.*设计.*spec/, /可观察/, /量化/, /feature-design-template\.md#定量约束字段说明/);
-  assertGuidance(skill, /计划.*plan/, /范围/, /验证/, /取证/);
+  assertGuidance(skill, /计划.*plan/, /阶段目标/, /范围/, /验证/, /取证/);
+  assertGuidance(skill, /保留原始证据/, /及时记录.*关键变化.*失败.*阻塞/, /阶段交付或交接.*汇总验证结果/, /无需每次测试.*改写计划/, /项目.*明确记录时点/);
   assertGuidance(skill, /报告.*report/, /观察/, /测量/, /对照契约/, /未验证/);
   assert.match(skill, /需求\/设计（spec）.*计划（plan）.*报告（report）/s);
   assert.match(skill, /排除 hash 字段本身|hash 字段本身/);
@@ -63,13 +64,14 @@ test('lightweight delivery and conditional baseline remain distinct', async () =
   const plan = await read('references/templates/plan-template.md');
   const standards = await read('references/development-standards.md');
 
+  assertGuidance(standards, /test.*复用.*dev/, /已有/, /无需.*新建目录或脚本/, /禁止使用生产或共享开发数据/);
   assertGuidance(skill, /低风险任务/, /diff/, /验证结果/);
-  assert.match(skill, /交给开发者独立执行的需求、设计或计划[^。]*与实施一并交付也须独立需求评审/);
-  assert.match(skill, /评审通过不自动授权实施/);
+  assert.match(skill, /交给开发者独立执行的需求、设计或计划应写清目标、范围和验收条件/);
+  assert.doesNotMatch([skill, architecture, plan].join('\n'), /`review`|需求评审|被审版本/);
   assertGuidance(architecture, /稳定行为变化/, /先更新.*契约/, /再实施/);
-  assert.match(architecture, /内部计划随任务分级.*交给开发者独立执行的计划无论长短.*独立需求评审/);
+  assert.match(architecture, /交给开发者独立执行的计划应明确目标与约束/);
   assertGuidance(standards, /低风险/, /不改变稳定契约/, /可用简短计划/, /独立计划/, /逐项追溯/, /计划模板/);
-  assertGuidance(standards, /开发流/, /稳定行为变化.*先更新契约/, /orchestrate-model-workflow.*分级/, /审核.*实施.*验证.*交付/);
+  assertGuidance(standards, /开发流/, /稳定行为变化.*先更新契约/, /实施.*自检.*验证.*交付/, /需要协作时按 `orchestrate-model-workflow`/);
   assert.doesNotMatch(standards, /符合轻量审核条件时可直接实施/);
 
   const [normalPlan, baseline] = plan.split(/^#{2,6}[ \t]+.*追溯基线.*$/m);
@@ -289,7 +291,10 @@ test('decision records and conflict interception are part of the planner contrac
   assert.match(record, /后果/);
   assert.match(record, /影响/);
   assert.match(record, /复核条件/);
-  assert.match(record, /决策者 \/ 批准人/);
+  assert.doesNotMatch(record, /^- (?:决策者|批准人)/m);
+  assert.doesNotMatch(architecture, /每条至少写.*(?:决策者|批准人)/);
+  assertGuidance(architecture, /普通决策/, /保留已有记录/, /无需补填或追查/, /操作授权/, /风险豁免/, /项目明确要求/, /可核对的批准人.*依据.*范围/);
+  assertGuidance(skill, /waiver/, /记录批准人/, /受影响契约/, /复验要求/);
   assert.match(record, /D-<三位序号>/);
   assert.match(record, /第 2 项由 D-005 取代/);
   assert.match(record, /转正或放弃后的去向/);

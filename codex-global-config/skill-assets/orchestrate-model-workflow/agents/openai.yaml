@@ -1,4 +1,4 @@
 interface:
   display_name: "多模型开发工作流"
-  short_description: "按风险安排审核、分阶段实施与验收"
-  default_prompt: "使用 $orchestrate-model-workflow 据实说明审核依据，按需请用户选一次，触及底线自动升级。可拆任务优先多 agent 并行，按验收条件核对结果。"
+  short_description: "核对需求与授权，组织实施和验证"
+  default_prompt: "使用 $orchestrate-model-workflow 结合项目证据明确目标和范围，按需分工，核对验收条件与结果。"

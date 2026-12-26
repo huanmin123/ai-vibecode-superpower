@@ -87,7 +87,7 @@ glm_main   = "<your-glm-plan>/GLM-5.4"
 ```
 
 1. **先查精确键。** 每个引用的 `local:<key>` 都须有同名键 `<key>`，即使只安装后缀组。缺失的精确键一次汇总报错。
-2. **再查选中的值。** 绑定值须非空，不得以 `local:` 开头或包含控制字符。ZCode 还要求 `providerId/modelId`，按第一个 `/` 分隔，两部分均非空且不含空白。未使用的值不做模型格式校验。
+2. **再查选中的值。** 绑定值须非空，不得以 `local:` 开头或包含控制字符。ZCode 还要求 `providerId/modelId`，按第一个 `/` 分隔，两部分均非空且不含空白，须替换安装示例里的占位符。未使用的值不做模型格式校验。
 3. **修改后重装。** 账号、套餐、provider 或模型 ID 变化时，更新本机绑定并重跑安装即可。绑定文件由用户维护，安装器不会改写，文件不提交、不参与 manifest 校验。
 
 多组安装会把绑定值写入角色描述和工作流清单。清单还会在模型标注前写明所选组，例如 `（group: b）（model: provider-b/GLM-5.4）`。避免在值中使用 `{{` 或 `<ZCODE_HOME>`、`<CODEX_HOME>`、`<GLOBAL_HOME>`、`$(ZCODE_HOME)` 等占位符，以免渲染时被拒绝或改写。
@@ -108,7 +108,7 @@ glm_main   = "<your-glm-plan>/GLM-5.4"
 
 每个选中组都须覆盖预设引用的全部逻辑键。同一逻辑键的绑定值只在选中组之间查重，完全相同则报错。未选中的后缀组仍检查文件结构和标签格式。
 
-多组安装时，若某个选中组的 `local:` 绑定来自不同 `providerId`，安装器会逐组警告并继续安装。[运行时路由](#运行时路由约定)禁止跨 provider 派发分组角色，当前会话可能无法使用同组的专职评审员。建议统一组内的 `providerId`，或只安装该组。
+多组安装时，若某个选中组的 `local:` 绑定来自不同 `providerId`，安装器会逐组警告并继续安装。[运行时路由](#运行时路由约定)禁止跨 provider 派发分组角色，当前会话可能无法使用同组的部分角色。建议统一组内的 `providerId`，或只安装该组。
 
 | 选择 | 对每个逻辑键取值并校验 | `local:` 角色的 `name` 和 `id` | 模型标注 |
 | --- | --- | --- | --- |
@@ -188,6 +188,8 @@ sandbox_mode = "<readonly 推导或显式值>"
 | 外部预设 | `& .\install.ps1 -Client zcode -Preset zcode-ds -External` | `sh ./install.sh zcode --external zcode-ds` |
 | 指定目录 | `& .\install.ps1 -Client zcode -Preset D:\my-presets\deepseek` | `sh ./install.sh zcode ./my-presets/deepseek` |
 
+Codex 使用 `-SkipConfig` 或 `--skip-config` 时，`config.toml` 不参与安装和备份，原先不存在时也不创建。其他安装目标照常更新。
+
 外部来源使用 `~/.ai-vibecode-superpower/presets/`。目录不存在时会创建并打印路径。交互选择时若没有可用预设，安装器会给出复制内置预设的示例命令并退出。
 
 仅内置预设目录内的预设执行 [manifest 校验](#manifest)，包括直接指定目录的情况。外部预设跳过这一步。所有预设都必须含目标宿主小节，并通过角色名、模型等结构检查。渲染前解析[本地绑定](#本地模型绑定)和[选中的组](#多-provider-变体)，生成后按实际角色文件数校验。
@@ -203,24 +205,17 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 | 预设 | 目标宿主 | 单组角色数 | 模型与职责 |
 | --- | --- | ---: | --- |
-| [`gpt`](presets/gpt/preset.toml) | Codex | 12 | Sol 搜索取证、Astra 写入各用 low、medium、high 三档。Astra 另设两个需求评审角色、一个复审修复角色和三个只读审核角色。无需本地绑定 |
-| [`glm`](presets/glm/preset.toml) | ZCode | 9 | GLM-5.3-Flash 承担取证、预审和写入。常规写入默认 high，复杂或受保护写入使用 max。GLM-5.4 承担需求评审、复审与修复、独立验收 |
-| [`ds`](presets/ds/preset.toml) | ZCode | 9 | 共用 `ds_flash`。取证与预审、需求评审、写入、只读复审各两档，另设一个复审修复角色。常规写入和复审默认 high，复杂写入、深度复审和终审使用 max |
+| [`gpt`](presets/gpt/preset.toml) | Codex | 10 | Sol 搜索取证、Astra 写入各用 low、medium、high 三档。Astra 另设一个复审修复角色和三个只读审核角色。无需本地绑定 |
+| [`glm`](presets/glm/preset.toml) | ZCode | 7 | GLM-5.3-Flash 承担取证、预审和写入。常规写入默认 high，复杂或受保护写入使用 max。GLM-5.4 承担复审与修复、独立验收 |
+| [`ds`](presets/ds/preset.toml) | ZCode | 7 | 共用 `ds_flash`。取证与预审、写入、只读复审各两档，另设一个复审修复角色。常规写入和复审默认 high，复杂写入、深度复审和终审使用 max |
 
 每个内置预设只含表中宿主小节。新增模型方案时添加 `presets/<name>/` 并[更新 manifest](#manifest)，在预设描述中列出所需绑定键。若只增加同一逻辑模型的 provider，按[变体规则](#多-provider-变体)更新本地绑定即可。
 
-### 需求评审员
-
-三个内置预设的常规和深度需求评审员均使用[同一份评审标准](bodies/requirements_review_high.md)。同一角色的独立实例可分担不同范围，各自只对所审范围给出结论。分工、证据交接、汇总与增量复评见[工作流](../skills/orchestrate-model-workflow/SKILL.md#阶段要求)。
-
-- ZCode 的专职需求评审员仅开放 [`Read`、`Glob`、`Grep`、`WebFetch` 和 `WebSearch`](https://zcode.z.ai/cn/docs/subagents)。其他内置只读角色可通过默认工具运行只读检索命令。只有写入角色和实施后复审与修复角色继承宿主工具。
-- Codex 的只读角色声明 `read-only`，检索受父会话实际权限约束。两端的职责声明都不能单独证明工具隔离，见[翻译规则](#翻译规则)。
-
-外部预设应提供可匹配的专职只读需求评审员。[工作流](../skills/orchestrate-model-workflow/SKILL.md#适用范围)要求独立需求评审时，缺少有效通过结论不得实施。多组安装时若当前模型缺少所需评审员，需补齐该模型的专职角色或选用可匹配的预设。
+ZCode 内置只读角色可运行只读检索命令，写入和复审修复角色继承宿主工具。Codex 的只读角色声明 `read-only`。实际权限取决于宿主，见[翻译规则](#翻译规则)。
 
 ## 运行时路由约定
 
-派发时按工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)核对已安装的清单和角色文件。取证和预审只能提供证据。正式复审、终审分别核对职责、独立性和实际覆盖版本，见[交付要求](../skills/orchestrate-model-workflow/SKILL.md#critique)。
+派发时按工作流的[角色选择](../skills/orchestrate-model-workflow/SKILL.md#角色选择)核对已安装的清单和角色文件。取证和预审只能提供证据。正式复审、终审分别核对职责、独立性和实际覆盖版本，见[交付要求](../skills/review/SKILL.md#复评与交付)。
 
 例如，多组安装 `glm` 时，若会话的完整模型标识只匹配 b 组，且该组的 Flash 和 Main 归属同一 `providerId`，则两种会话都能用 b 组的 Flash 取证、实施，用 b 组的 Main 评审。组名不能证明 provider 身份。不同逻辑键可能使同一完整标识出现在多个组，这时不能自动选组。只安装 b 组时没有标注，仍按职责选择。
 

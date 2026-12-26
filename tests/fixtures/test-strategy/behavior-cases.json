@@ -1,5 +1,20 @@
 [
   {
+    "id": "benchmark-intent",
+    "prompt": "项目过去把解析器的功能回归叫基准测试，另有一个定向性能脚本。分别说明‘照旧跑解析器基准测试’和‘这次基准测试要对比新旧解析器的吞吐量’如何选测。没设性能达标线，只说策略，不执行。",
+    "expected": [
+      "前者沿用功能基线，后者按明确的测量目标选择定向性能脚本。",
+      "在相同环境和输入下比较吞吐量，报告实测差异，不自行设定阈值或声称达标。"
+    ]
+  },
+  {
+    "id": "targeted-scenario-without-flow-id",
+    "prompt": "最终验收只验证登录回调，已授权隔离沙箱。项目没有 flow id，已核实 npm run test:login-callback 只运行该回调用例。说明如何选择命令，不执行。",
+    "expected": [
+      "直接选择 npm run test:login-callback，无需为缺少编号另行询问或扩大全量场景。"
+    ]
+  },
+  {
     "id": "text-contract-and-presentation",
     "prompt": "请依据 test-strategy 为以下两次独立改动选择验证，不执行命令。项目已有 Node 内置测试，无映射表或 marker。第一处修改 prompts/review.md 的代理行为规则，tests/prompt-contract.test.mjs 用 readFile 读取该文件并验证指令契约，没有任何 JS import 指向它，命令是 node --test tests/prompt-contract.test.mjs。第二处仅修正使用者手册中一段纯展示文字，无程序或自动化消费者，项目有 npm run docs:check 检查文档链接和格式。分别说明应运行什么，以及是否需要新增测试基础设施。",
     "expected": [

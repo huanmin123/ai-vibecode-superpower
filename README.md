@@ -5,9 +5,9 @@
 | 任务 | 交付方式 |
 | --- | --- |
 | 查询、讨论、校对或纯格式整理 | 直接答复或整理 |
-| 交给开发者独立执行的需求、设计或计划 | 结合项目取证；正常审核由两名评审员并行独立评审，实质分歧交独立裁决员定案，列出缺口和补齐办法 |
-| 开发与修复 | 主代理说明分级依据。自动免审直接执行，触及强制底线直接正常审核，其余按推荐和可选项选一次，已指定不重问。各级都要验证和验收。常规实施后复审由复审者在授权内修复阻断问题，改后由另一代理独立验收 |
-| 只做评审 | 保留原件，报告结论、证据和未验证项。发现阻塞问题时标明被审对象未通过 |
+| 交给开发者独立执行的需求、设计或计划 | 结合项目证据写清目标、约束和验收条件，关键取舍直接向你确认 |
+| 开发与修复 | 核对需求与授权，实施、自检、验证后交付 |
+| 明确要求复审代码或产物 | 按指定范围报告结论、证据和未验证项，默认不改原件、不自动复评 |
 
 分工、交接和验收见 [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md)。发布或部署须有明确授权。
 
@@ -21,7 +21,9 @@
 
 ### Codex
 
-内置预设 `gpt` 可直接安装。安装器会写入 `config.toml`，已有文件会先备份再更新。安装前可查看 [Codex 配置模板](codex-global-config/config.toml)。
+内置预设 `gpt` 可直接安装。完整安装会先备份已有的 `config.toml`，再按[配置模板](codex-global-config/config.toml)和 [provider 设置](codex-global-config/model-provider-settings.toml)更新模型、沙箱、审批、并发和重试等设置。
+
+**只更新规范、文档、角色和技能**时，在下方命令末尾加上 Windows 的 `-SkipConfig` 或 macOS / Linux 的 `--skip-config`，保留本机 `config.toml` 原样。
 
 | 平台 | 命令 |
 | --- | --- |
@@ -63,12 +65,13 @@ ds_flash  = "<your-deepseek-provider>/<your-deepseek-model>"
 
 ## 可选能力
 
-需要指定技能时，可以直接说“用 `deep-dive-review` 复审这个模块，只出报告”。
+普通复审可以直接说“复审这次改动，只在对话里列出问题，不改文件”。需要反复排查时再指定多轮深挖。需要快速安全检查时，可以说“对这次改动做快速安全审计”。
 
 | 技能 | 适用场景 |
 | --- | --- |
 | [`agent-toolchain`](shared/skills/agent-toolchain/SKILL.md) | 接入、升级或维护 CodeGraph 和 RTK。接入后日常开发无需反复调用 |
-| [`deep-dive-review`](shared/skills/deep-dive-review/SKILL.md) | 多轮核查已交付或即将交付的改动，默认只出报告，修复需明确授权 |
+| [`review`](shared/skills/review/SKILL.md) | 按指定范围检查代码或产物，包括上线前复审，默认只出报告 |
+| [`deep-dive-review`](shared/skills/deep-dive-review/SKILL.md) | 多轮深挖会维护台账并反复验证，默认只出报告。可指定时间或轮数上限，修复需明确授权 |
 | [`project-doc-planner`](shared/skills/project-doc-planner/SKILL.md) | 规划项目文档结构，明确设计、计划与维护职责 |
 | [`test-strategy`](shared/skills/test-strategy/SKILL.md) | 根据改动影响选择验证范围和测试方法 |
 | [`security-audit`](shared/skills/security-audit/SKILL.md) | 在授权范围内审查源码、配置、供应链或运行环境，报告证据与覆盖情况 |

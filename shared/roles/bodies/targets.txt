@@ -1,6 +1,3 @@
-ds/roles/requirements_review_high.md
-glm/roles/requirements_review_high.md
-gpt/roles/requirements_review_high.md
 ds/roles/review_fix.md
 glm/roles/review_fix.md
 gpt/roles/review_fix.md
@@ -12,3 +9,5 @@ ds/roles/review_max.md
 glm/roles/review_max.md
 ds/roles/write_high.md
 glm/roles/write_high.md
+ds/roles/write_max.md
+glm/roles/write_max.md

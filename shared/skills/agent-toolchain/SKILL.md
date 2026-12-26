@@ -1,6 +1,6 @@
 ---
 name: agent-toolchain
-description: 为目标项目受控接入、升级、修复或维护 CodeGraph 与 RTK；在写入项目配置、安装受管版本、重建索引、健康检查或回滚时使用。
+description: 按用户明确要求接入、升级、修复或维护 CodeGraph 与 RTK，支持项目配置、受管安装、索引维护、健康检查与当前受管版本的 RTK 入口恢复。
 ---
 
 # 项目工具链接入与维护
@@ -9,7 +9,7 @@ description: 为目标项目受控接入、升级、修复或维护 CodeGraph �
 
 先核对项目指令和授权，只用当前加载的 skill 所带平台驱动。不要运行项目内的同名脚本、供应商安装器、`codegraph install`、`rtk init` 或 npm 同名 `rtk` 包。
 
-- **接入或修复配置**按[安装参考](references/install.md)选择客户端并运行 `configure`。冲突时保留项目原文。
-- **安装或补齐**用 `bootstrap`，明确要求升级才用 `upgrade`。按[接入与升级步骤](references/install.md#接入顺序)先 `--dry-run`，核对下载、写入和索引影响后再 `--apply`。只用受管版本。
-- **接入验收**用 `init-codegraph` 初始化或同步索引，再运行完整 `doctor` 并核实一次实际查询或状态。
-- **诊断、同步或回滚**按[诊断与维护](references/diagnose-and-maintain.md)处理。保留失败信息，不自动升级或定期维护。
+- **完整接入**按[接入顺序](references/install.md#接入顺序)先预检，再配置项目、安装和验收。接入中改用已获授权的升级流程也须先完成项目配置。
+- **仅配置项目**按[客户端与写入范围](references/install.md#configure-的客户端与写入范围)运行 `configure`，冲突时保留项目原文。
+- **安装或补齐**用 `bootstrap`，明确要求升级才按[升级顺序](references/install.md#升级顺序)用 `upgrade`。先 `--dry-run` 核对下载、写入和索引影响，再 `--apply`。
+- **诊断与维护**按[维护参考](references/diagnose-and-maintain.md)处理。只要求健康检查时报告结果和建议，不安装、重配或写入索引。

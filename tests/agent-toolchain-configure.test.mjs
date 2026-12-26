@@ -12,6 +12,20 @@ const powerShellDriver = path.join(repository, 'shared', 'skills', 'agent-toolch
 const posixDriver = path.join(repository, 'shared', 'skills', 'agent-toolchain', 'scripts', 'agent-toolchain.sh');
 const run = promisify(execFile);
 
+test('toolchain checks stop before repairs and full onboarding preflights before configure', async () => {
+  const skill = path.join(repository, 'shared', 'skills', 'agent-toolchain');
+  const guide = await readFile(path.join(skill, 'references', 'diagnose-and-maintain.md'), 'utf8');
+  assert.match(guide, /仅诊断时报告.*结束/);
+  assert.match(guide, /已有授权覆盖相应写入[^\n]+init-codegraph/);
+  const setup = await readFile(path.join(skill, 'references', 'install.md'), 'utf8');
+  const steps = setup.split('## 接入顺序')[1].split('###')[0];
+  assert.match(steps, /bootstrap --dry-run[\s\S]+configure[\s\S]+bootstrap --apply/);
+  assert.match(steps, /仅因受管版本不一致.*明确获准升级.*upgrade --dry-run[\s\S]+预检通过后.*configure[\s\S]+upgrade --apply/);
+  assert.match(steps, /升级.*完整 `doctor`.*工具均就绪.*唯一.*needs_init.*获准.*init-codegraph.*复验/);
+  assert.match(steps, /仅配置项目时单独运行第 2 步/);
+  assert.match(steps, /其他失败.*停止/);
+});
+
 async function runResult(command, args, options) {
   try {
     const result = await run(command, args, { windowsHide: true, maxBuffer: 8 * 1024 * 1024, ...options });

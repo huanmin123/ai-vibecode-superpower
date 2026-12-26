@@ -21,16 +21,6 @@ const powerInstaller = path.join(repository, 'install.ps1');
 const ripgrepDoc = path.join(repository, 'shared', 'docs', 'system', 'rg.md');
 const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
 const zcodePosixInstaller = path.join(repository, 'install.sh');
-const deepReviewerNames = {
-  gpt: 'gpt_6.3_astra_requirements_review_xhigh',
-  glm: 'glm_5.4_requirements_review_max',
-  ds: 'ds_4.1_flash_requirements_review_max',
-};
-const requirementsReviewerNames = {
-  gpt: 'gpt_6.3_astra_requirements_review_high',
-  glm: 'glm_5.4_requirements_review_high',
-  ds: 'ds_4.1_flash_requirements_review_high',
-};
 const reviewFixNames = {
   gpt: 'gpt_6.3_astra_review_fix',
   glm: 'glm_5.4_review_fix',
@@ -52,7 +42,7 @@ const preReviewRoles = {
   ds: { flash_low: 'ds_4.1_flash_low', flash_high: 'ds_4.1_flash_high' },
 };
 const dsRoleNames = [
-  'ds_4.1_flash_low', 'ds_4.1_flash_high', ...writeRoles.ds, reviewFixNames.ds, ...Object.values(reviewRoles.ds), requirementsReviewerNames.ds, deepReviewerNames.ds,
+  'ds_4.1_flash_low', 'ds_4.1_flash_high', ...writeRoles.ds, reviewFixNames.ds, ...Object.values(reviewRoles.ds),
 ];
 const bracketedTables = [
   '[hooks.state."browser@openai-bundled:plugin.json#hooks[0]:stop:0:0"]',
@@ -130,10 +120,13 @@ async function assertInstalledGlobalInstructions(home) {
   // Windows 下的 POSIX 安装器使用 Shell 的绝对路径，保留仓库内的临时目录后缀。
   if (process.platform === 'win32' && root?.startsWith('/')) {
     assert.ok(root.endsWith('/' + posixHome(home)), `wrong global home: ${root}`);
+  } else if (process.platform === 'win32') {
+    assert.equal(await realpath(root), await realpath(home));
   } else {
     assert.equal(root, home);
   }
-  assert.equal(agents, source.replaceAll('<GLOBAL_HOME>', () => root));
+  const expected = source.replaceAll('<GLOBAL_HOME>', () => root);
+  assert.equal(agents.replaceAll('\r\n', '\n'), expected.replaceAll('\r\n', '\n'));
   assert.doesNotMatch(agents, /CODEX_HOME|ZCODE_HOME|GLOBAL_HOME|\{\{|<!-- @/);
   assert.match(agents, /orchestrate-model-workflow/);
   assert.match(host, /\(system\/README\.md\)/);
@@ -157,39 +150,45 @@ const glmModels = {
   [reviewFixNames.glm]: testModelBindings.glm_main,
   'glm_5.4_high': testModelBindings.glm_main,
   'glm_5.4_max': testModelBindings.glm_main,
-  [deepReviewerNames.glm]: testModelBindings.glm_main,
-  [requirementsReviewerNames.glm]: testModelBindings.glm_main,
 };
 const glmRoleNames = Object.keys(glmModels);
 
-async function assertInstalledRequirementsReviewer(home, preset, model, { suffix = '', annotated = false } = {}) {
+async function assertInstalledWorkflowRoles(home, preset, model, { suffix = '', annotated = false } = {}) {
   const skill = await readFile(path.join(home, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-  assert.match(skill, /^description: .*主代理.*子代理按需/m, `workflow routing: ${preset}`);
+  assert.match(skill, /^description: .*复杂诊断.*多代理协作/m, `workflow routing: ${preset}`);
   const workflow = await readFile(skillBase, 'utf8');
   for (const heading of ['适用范围', '协作边界', '阶段要求', '错误与恢复']) {
     const section = text => markdownSection(text, heading).replaceAll('\r\n', '\n').trimEnd();
     assert.equal(section(skill), section(workflow), `stale workflow ${heading}: ${preset}`);
   }
   assert.doesNotMatch(skill, /_design_|visual-aesthetics|界面设计角色|界面复审/);
-  assert.match(skill, /需求评审默认选常规档/, preset);
-  assert.match(skill, /每个范围只选一档[^。]*不逐档重复评审/, preset);
-  for (const deep of [false, true]) {
-    await assertReviewerTier(home, preset, model, suffix, annotated, skill, deep);
+  assert.doesNotMatch(skill, legacyGate, preset);
+  const instructions = await readFile(path.join(home, 'AGENTS.md'), 'utf8');
+  assert.match(instructions, /仅在用户明确要求时启动代码或产物复审/);
+  assert.doesNotMatch(instructions, legacyGate, preset);
+  const reviewDir = path.join(home, 'skills', 'review');
+  for (const file of ['SKILL.md', 'references/implementation.md']) {
+    const actual = await readFile(path.join(reviewDir, file), 'utf8');
+    const expected = await readFile(path.join(repository, 'shared', 'skills', 'review', file), 'utf8');
+    assert.equal(actual.replaceAll('\r\n', '\n'), expected.replaceAll('\r\n', '\n'), file);
+  }
+  for (const id of ['review_high', preset === 'gpt' ? 'review_xhigh' : 'review_max']) {
+    await assertReviewerTier(home, preset, model, suffix, annotated, skill, id);
   }
 }
 
-async function assertReviewerTier(home, preset, model, suffix, annotated, skill, deep) {
-  const name = (deep ? deepReviewerNames : requirementsReviewerNames)[preset] + suffix;
+async function assertReviewerTier(home, preset, model, suffix, annotated, skill, id) {
+  const name = reviewRoles[preset][id] + suffix;
+  const deep = id !== 'review_high';
   const codex = preset === 'gpt';
   const file = codex ? path.join('ai-vibecode-superpower', `${name}.toml`) : `${name}.md`;
   const role = (await readFile(path.join(home, 'agents', file), 'utf8')).replaceAll('\r\n', '\n');
-  const source = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
+  const source = await readFile(path.join(presetsRoot, preset, 'roles', id + '.md'), 'utf8');
   const routes = skill.split(/\r?\n/).filter((line) => line.startsWith(`- \`${name}\`：`));
   assert.equal(routes.length, 1, `expected one workflow entry for ${name}`);
   const description = role.match(/^description(?: = |: )"(.+)"$/m)?.[1];
   for (const text of [description, routes[0]]) {
-    assert.match(text, /需求评审/, `missing duty for ${name}`);
-    assert.match(text, /分配范围/, `missing review scope for ${name}`);
+    assert.match(text, /复审/, `missing duty for ${name}`);
     if (annotated) assert.ok(text.endsWith(`（model: ${model}）`), `wrong model annotation for ${name}`);
     else assert.doesNotMatch(text, /（(?:group|model):/, `unexpected annotation for ${name}`);
   }
@@ -209,22 +208,22 @@ async function assertReviewerTier(home, preset, model, suffix, annotated, skill,
     assert.equal(role.match(/^name: (.+)$/m)?.[1], name);
     assert.equal(role.match(/^model: "(.+)"$/m)?.[1], model);
     assert.match(role, deep ? /^thoughtLevel: max$/m : /^thoughtLevel: high$/m);
-    assert.deepEqual(role.match(/^tools: .*$/gm), ['tools: [Read, Glob, Grep, WebFetch, WebSearch]']);
+    assert.deepEqual(role.match(/^tools: .*$/gm), ['tools: [Read, Bash, WebFetch, WebSearch, TodoWrite]']);
     for (const peer of preset === 'glm' ? glmRoleNames : dsRoleNames) {
-      if (peer.includes('_requirements_review_')) continue;
       const text = await readFile(path.join(home, 'agents', `${peer}${suffix}.md`), 'utf8');
       if (writeRoles[preset].includes(peer) || peer === reviewFixNames[preset]) assert.doesNotMatch(text, /^tools:/m, peer);
       else assert.deepEqual(text.match(/^tools: .*$/gm), ['tools: [Read, Bash, WebFetch, WebSearch, TodoWrite]'], peer);
     }
     body = role.match(/^---\n[\s\S]*?\n---\n\n([\s\S]*)$/)?.[1];
   }
-  assert.equal(body?.trimEnd(), source.replaceAll('\r\n', '\n').trimEnd(), `stale role body: ${name}`);
+  const expected = source.replace(/\{\{role:(\w+)\}\}/g, (_, key) => reviewRoles[preset][key] + suffix);
+  assert.equal(body?.trimEnd(), expected.replaceAll('\r\n', '\n').trimEnd(), `stale role body: ${name}`);
   if (deep) return;
   const fixer = reviewFixNames[preset] + suffix;
   const fileName = fixer + (codex ? '.toml' : '.md');
   const renderedFixer = await readFile(path.join(home, 'agents', path.dirname(file), fileName), 'utf8');
   assert.ok(skill.split(/\r?\n/).some(line => line.startsWith('- `' + fixer + '`：实施后复审与修复')));
-  assertWriteGate(renderedFixer, fixer);
+  assertFixAuthorization(renderedFixer, fixer);
   if (codex) assert.match(renderedFixer, /^sandbox_mode = "danger-full-access"$/m);
   else assert.ok(renderedFixer.includes('model: "' + model + '"'));
   for (const [id, base] of Object.entries({ ...reviewRoles[preset], ...preReviewRoles[preset] })) {
@@ -249,7 +248,7 @@ async function assertReviewerTier(home, preset, model, suffix, annotated, skill,
 
 async function assertInstalledGptRoles(home, skill) {
   const expected = ['gpt_6.2_sol_scan_low', ...Object.values(preReviewRoles.gpt), ...writeRoles.gpt, reviewFixNames.gpt,
-    requirementsReviewerNames.gpt, deepReviewerNames.gpt, ...Object.values(reviewRoles.gpt)].sort();
+    ...Object.values(reviewRoles.gpt)].sort();
   const roleDir = path.join(home, 'agents', 'ai-vibecode-superpower');
   const files = (await readdir(roleDir)).filter(name => name.endsWith('.toml')).sort();
   assert.deepEqual(files, expected.map(name => `${name}.toml`));
@@ -260,7 +259,7 @@ async function assertInstalledGptRoles(home, skill) {
   assert.match(skill, /- `gpt_6\.3_astra_write_low`：简单和常规写入叶节点。/);
   assert.match(skill, /- `gpt_6\.3_astra_write_medium`：复杂契约写入/);
   assert.match(skill, /- `gpt_6\.3_astra_write_high`：高难度与受保护写入.*执行监管.*集成/);
-  await assertInstalledRequirementsReviewer(home, 'gpt', 'gpt-6.3-astra');
+  await assertInstalledWorkflowRoles(home, 'gpt', 'gpt-6.3-astra');
 }
 
 async function seedModelBindings(home, overrides = {}) {
@@ -272,7 +271,9 @@ async function seedModelBindings(home, overrides = {}) {
   await writeFile(path.join(dir, 'model-bindings.toml'), lines.join('\n') + '\n');
 }
 
-const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'deep-dive-review', 'test-strategy', 'security-audit'];
+const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'review', 'deep-dive-review', 'test-strategy', 'security-audit'];
+const readImplementationChecklist = () => readFile(path.join(repository, 'shared', 'skills', 'review', 'references', 'implementation.md'), 'utf8');
+const readSkill = name => readFile(path.join(repository, 'shared', 'skills', name, 'SKILL.md'), 'utf8');
 
 async function assertTlcAssets(skillDir) {
   const assets = path.join(skillDir, 'assets');
@@ -387,16 +388,13 @@ test('global instructions route commands and reviews on demand without relaxing 
   assert.match(text, /终端[^。]*<GLOBAL_HOME>\/docs\/README\.md/);
   assert.match(text, /测试命令[^。]*test-strategy/);
   assert.match(text, /全量测试[^。]*用户单独明确安排[^。]*不主动建议或执行/);
-  const reviews = markdownSection(text, '评审与验证');
-  assertRule(reviews, /复杂任务/, /诊断/, /定案/, /主代理先读 `orchestrate-model-workflow`/, /调度.*验收/);
-  assertRule(reviews, /子代理/, /职责/, /任务交接/, /按需查阅/, /无需预读全文/);
-  assert.match(reviews, /仅读取多个文件不触发协作/);
-  assertRule(reviews, /选级.*只问一次/, /核实.*用户选择/, /来源/, /范围/);
-  assert.match(reviews, /等级未定不得实施/);
-  assert.match(reviews, /免审仍须取证自检/);
-  assertRule(reviews, /轻量/, /正常审核/, /须实施后独立复审/);
-  assertRule(reviews, /正常审核/, /专职需求评审员.*明确通过.*自行或委派实施/);
-  assertRule(reviews, /强制底线.*不得降档/, /升级.*暂停受影响工作.*补审/);
+  const rules = markdownSection(text, '协作与验证');
+  assertRule(rules, /复杂诊断/, /跨模块改动/, /共享状态变更/, /主代理先读 `orchestrate-model-workflow`/);
+  assert.match(rules, /简单任务直接完成/);
+  assertRule(rules, /子代理/, /职责/, /交接/, /按需查阅/);
+  assertRule(rules, /仅在用户明确要求时/, /代码或产物复审/, /多轮深挖/, /专项安全审计/);
+  assert.match(rules, /不主动询问是否评审/);
+  assert.match(rules, /实施后自检并验证/);
   assert.match(text, /部署[^。]*推送[^。]*明确授权/);
   assert.match(text, /已暂存、未暂存和未跟踪/);
   const protection = markdownSection(text, '授权与保护');
@@ -407,69 +405,77 @@ test('global instructions route commands and reviews on demand without relaxing 
 
 test('decision requests distinguish supported recommendations from unresolved choices', async () => {
   const text = await readFile(baseAgents, 'utf8');
-  assertRule(markdownSection(text, '沟通与决策'), /用户决策/, /选项差异/, /具体问题/, /依据充分时.*建议和理由/);
+  const rules = markdownSection(text, '沟通与决策');
+  assertRule(rules, /沿用/, /已确认的决定/, /现行设计/, /不重复询问/);
+  assertRule(rules, /只有新证据可能改变结论/, /实质冲突/, /才复核相关决定/);
+  assertRule(rules, /授权/, /副作用/, /重大歧义/, /向用户确认/, /只暂停受影响的变更/);
+  assertRule(rules, /用户决策/, /选项差异/, /具体问题/, /依据充分时.*建议和理由/);
   assertRule(markdownSection(text, '取证与实施'), /关键依据不足时/, /不作确定性推荐/);
 });
 
-test('reports distinguish overall progress from a finished phase and give relevant next steps', async () => {
+test('brief reports distinguish overall progress from a finished phase and limit next steps', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '沟通与决策');
   const checkReport = text => {
-    assertRule(text, /汇报前按用户原始目标和后续调整逐项核实，先说明整体是否完成及本轮成果$/);
-    assertRule(text, /即使本轮已完成，也要主动简述与目标相关的剩余工作、后续阶段或未决问题，给出具体的下一步建议$/);
+    assertRule(text, /先说结果和影响/, /一句话说清就不展开/);
+    assertRule(text, /保留关键依据/, /重要风险/, /未验证项/);
+    assertRule(text, /原始目标和后续调整逐项核实/, /，说明整体是否完成及本轮成果$/);
+    assertRule(text, /^仅在有未完成事项/, /重要风险/, /需用户决策时说明具体下一步$/);
     assertRule(text, /受阻时说明原因和解除条件$/);
-    assertRule(text, /无后续事项时不追加建议$/);
+    assert.doesNotMatch(text, /即使本轮已完成.*主动简述|无后续事项时也要追加建议/);
   };
   checkReport(rules);
   for (const [from, to] of [
     ['整体是否完成及本轮成果', '本轮成果'],
-    ['先说明整体是否完成', '无需先说明整体是否完成'],
-    ['即使本轮已完成，也要主动', '仅在本轮未完成时才'],
-    ['给出具体的下一步建议', '无需给出具体的下一步建议'],
-    ['无后续事项时不追加建议', '无后续事项时也要追加建议']
+    ['说明整体是否完成', '无需说明整体是否完成'],
+    ['仅在有未完成事项', '无论是否有未完成事项'],
+    ['需用户决策时说明具体下一步', '需用户决策时省略下一步'],
+    ['重要风险和未验证项', '重要风险']
   ]) {
     assert.throws(() => checkReport(rules.replace(from, to)), assert.AssertionError, from);
   }
   const workflow = await readFile(skillBase, 'utf8');
-  assertRule(markdownSection(workflow, '适用范围'), /交接或压缩上下文时保留整体目标、当前阶段、已完成及剩余事项/);
-  assertRule(workflowStage(workflow, 'Promote'), /交付前对照原始目标、已确认计划和后续安排核对整体进度，按全局规则汇报/);
+  assertRule(markdownSection(workflow, '协作边界'), /交接或压缩上下文时保留整体目标、当前阶段、已完成及剩余事项/);
 });
 
-test('both review stages apply the global evidence rules to reviewers’ own recommendations', async () => {
+test('global evidence rules apply to recommendations, changes and reviews', async () => {
   const text = await readFile(baseAgents, 'utf8');
   const evidence = markdownSection(text, '取证与实施');
+  assertRule(evidence, /复用/, /仍有效/, /规则、Skill、文档/, /可核实的验证证据/);
+  assertRule(evidence, /内容变化/, /上下文缺失/, /新疑点/, /只补查受影响的部分/);
   assertRule(evidence, /改变关键决策/, /影响成本或风险/, /难以撤销/, /主动查找.*反例/);
   assertRule(evidence, /职责边界/, /不擅加功能/);
+  assertRule(evidence, /复杂度增加/, /原始目标/, /新增机制的必要性/);
   assertRule(evidence, /新增安全措施/, /防御逻辑/, /重复校验/, /参数限制及其取值须有可核依据/, /明确需求、适用契约或具体风险/);
+  assertRule(evidence, /新增安全措施/, /与需求和风险相称/);
   assert.match(evidence, /日常设计、开发和评审遵守适用的安全规范，安全检查限于本次需求及其影响/);
   assert.match(evidence, /有依据但影响不明的安全线索定向核实/);
-  assert.match(evidence, /仅在用户或项目明确要求时，按授权范围开展专项安全审计/);
+  assert.match(text, /专项安全审计（`security-audit`）/);
   assertRule(evidence, /实现和维护成本/, /性能/, /用户体验/, /影响最小/);
   assert.match(evidence, /防护措施显著影响正常使用且取舍未定，交用户决定/);
-  const reviews = markdownSection(text, '评审与验证');
-  assertRule(reviews, /需求评审和实施后复审/, /审核者自己的建议/, /遵守「取证与实施」/, /说明必要性和取值依据/);
-  assertRule(reviews, /不得凭个人偏好/, /假想风险/, /无关远期问题/, /追加要求/, /收紧限制/, /阻断交付/);
+  assertRule(evidence, /提建议、实施或复审前/, /核对相关代码/);
+  assertRule(evidence, /不得凭偏好或假想风险/, /增设前提或阻断交付/);
 });
 
-test('review choices, kickoff explanations and operation approvals require evidence', async () => {
+test('operation approvals still require evidence and an authorization gap', async () => {
   const rules = markdownSection(await readFile(baseAgents, 'utf8'), '授权与保护');
-  assertRule(rules, /三档/, /选级提问或开工说明/, /授权请求/, /均须写明/, /具体事项/, /可核事实及出处/, /影响范围/);
-  assert.match(rules, /定级须说明理由/);
-  assert.match(rules, /提问须说明为何需要用户决定/);
-  assert.match(rules, /申请授权[^。]*现有授权缺口/);
+  assertRule(rules, /操作授权请求须写明/, /具体事项/, /可核事实及出处/, /影响范围/, /现有授权缺口/);
+  assert.match(rules, /验收通过不扩大授权/);
   assert.match(rules, /缺证先补/);
   assert.match(rules, /已有授权覆盖时无需重复询问/);
 });
 
-test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
+test('standalone workflow skill has the four behavior stages and no obsolete protocol terms', async () => {
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
   const scope = markdownSection(text, '适用范围');
-  assertRule(scope, /整体影响/, /配套测试和文档/, /不按文件数分级/, /不拆分规避/);
+  const global = await readFile(baseAgents, 'utf8');
+  assertRule(global, /重大歧义/, /直接向用户确认/, /只暂停受影响的变更/);
   assert.match(workflowStage(text, 'Explore'), /根因不明、涉及共享状态或回归风险高[^。]*沿影响链核查/);
-  assert.match(scope, /只读查询[^。]*主代理直接完成/);
+  assertRule(scope, /简单查询/, /主代理直接完成/);
+  assert.match(scope, /复杂的只读调查也可分工/);
   const stageSection = markdownSection(text, '阶段要求');
   const stages = Array.from(stageSection.matchAll(/^### (.+?)\s*$/gm), (match) => match[1]);
-  assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Critique', 'Promote']);
+  assert.deepEqual(stages, ['Explore', 'Plan', 'Work', 'Promote']);
   for (const forbidden of [
     'workflow_controller', 'workflow_', 'claim_id', 'routing_schema_version',
     'coordinator_task_path', 'review_history_digest', 'controller', 'plugin',
@@ -477,394 +483,151 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   ]) {
     assert.doesNotMatch(text, new RegExp(forbidden));
   }
-  assert.match(text, /默认优先选择成本最低且能胜任的取证角色/);
-  assert.match(text, /风险与回滚、验收、验证、停止条件/);
+  assert.match(text, /选择能胜任且成本最低的角色/);
+  assert.match(text, /验收和验证方式，按风险安排回滚和停止条件/);
   assertRule(scope, /需要分工/, /边界清晰/, /互不依赖/, /产出明确/, /优先并行/);
-  assertRule(scope, /仅在.*使用单代理/, /无法安全拆分/, /拆分成本高于收益/, /工具受限/);
-  assert.match(scope, /分工不改变审核要求/);
-  assert.match(text, /fallback 只对本次派发生效/);
-  assert.match(text, /能胜任同一职责的角色替代/);
+  assertRule(scope, /使用单代理/, /无法安全拆分/, /拆分成本高于收益/, /工具受限/);
+  assert.match(text, /仅本次回退/);
+  assert.match(text, /同职责能胜任的较低档角色/);
   assert.match(text, /子代理只修改分配范围/);
   assertRule(markdownSection(text, '协作边界'), /共享文件/, /数据/, /外部状态/, /按必要顺序处理/);
-  assertRule(workflowStage(text, 'Plan'), /写入范围/, /互不重叠/, /共享部分.*顺序/);
-  assert.match(text, /未决选择、权限、依赖或环境问题由主代理解决/);
-  assert.match(text, /拒绝不等于角色或模型不可用，不触发 fallback/);
-  assert.match(text, /不得把写入任务派给只读角色/);
-  assert.match(text, /拒绝场景下，主代理仅在授权、权限、范围和责任边界均已满足时直接继续/);
-  assertRule(text, /允许改派/, /按档位就近回退/);
+  assertRule(markdownSection(text, '协作边界'), /写入范围/, /互不重叠/, /共享文件.*顺序/);
+  assert.match(text, /拒绝不触发回退/);
+  assert.match(text, /写入只交给承担写入职责的角色/);
+  assert.match(text, /补齐条件后再接手或派发/);
+  assertRule(text, /允许改派/, /先找同职责/, /再向上一档/);
   assert.match(text, /派发一个继承当前会话模型的子代理/);
   assert.match(text, /继承当前会话模型的子代理[^。]*承担原角色职责/);
   assert.match(text, /恢复后回到原角色/);
   assert.doesNotMatch(text, /spawn_agent|agent_type|subagent_type/);
   assert.doesNotMatch(text, /路径锁|并行写入安全|所有.*串行/);
-  assert.match(text, /角色定义的权威来源是当前宿主实际安装的角色清单/);
-  assert.match(text, /派发前以清单为准/);
-  assert.match(text, /不假定清单之外的角色/);
+  assert.match(text, /按宿主实际安装的清单选择/);
   assert.match(text, /<!-- preset-roles -->/);
   assert.doesNotMatch(text, /\bgpt_\d+(?:\.\d+)?_[a-z]+/);
   assert.doesNotMatch(text, /gpt_5\.6|terra/);
   const interfaceText = await readFile(skillInterface, 'utf8');
-  assert.match(interfaceText, /default_prompt: .*说明审核依据[^。]*按需请用户选一次[^。]*触及底线自动升级/);
-  assert.match(interfaceText, /可拆任务优先多 agent 并行/);
+  assert.match(interfaceText, /default_prompt: .*核对验收条件与结果/);
+  assert.doesNotMatch(interfaceText, /审核|选级|自动升级/);
 });
 
-function assertReviewCoverage(rules) {
-  assertRule(rules, /正常或深度档需求评审/, /两位首轮评审员各自覆盖完整清单/, /不拆分核查项或互看结论/);
-  assertRule(rules, /其他首轮审核/, /每个对象的每个核查项只有一名负责人/);
-  assertRule(rules, /(?:仅在|只有)覆盖完整/, /各范围均明确通过/, /无阻断或未决冲突/, /(?:时|才)整体通过/);
-  assertRule(rules, /漏项/, /错版/, /无有效回复/, /不得放行/, /只补缺失和受影响范围/);
-}
-
-test('review scope follows independent work and coverage is checked before accepting any stage', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assertRule(rules, /主代理/, /按等级/, /直接派发独立实例/, /审核者不得再派发/);
-  assertRule(rules, /仅 Critique/, /复审与修复/, /按授权修改被审对象/, /其余审核实例只读/);
-  assertRule(rules, /人数.*自定/, /并发.*不降低资格和覆盖/);
-  assertRule(rules, /需求评审/, /实施后复审/, /深度复审/, /已安装角色标准/);
-  assertRule(rules, /独立核实/, /适用项/, /不适用的理由/);
-  assertRule(rules, /原始回复/, /版本/, /范围/, /结论/, /逐项结论及依据/, /通过项/, /阻断项/, /未核项/, /不通过/);
-  assertRule(rules, /主代理核对/, /职责/, /独立性/, /只读或修复边界/, /阶段/, /版本/, /原始回复/);
-  assertRule(rules, /两位需求评审员的结论一致/, /覆盖完整时可定案/);
-  assertRule(rules, /有实质分歧时/, /未参与首轮/, /第二轮给出最终定案/);
-  assertRule(rules, /不得投票/, /代签/, /追加全量汇总审核/);
-  assertRule(rules, /全局终审/, /一个合格终审实例/, /独立完整核验/, /专项要求仍有效/);
-  assertReviewCoverage(rules);
-  for (const [from, to] of [['每个对象的每个核查项只有一名负责人', '每个对象的每个核查项可以无人负责'], ['各范围均明确通过', '任一范围通过'], ['不得放行', '可以放行']]) {
-    assert.throws(() => assertReviewCoverage(rules.replace(from, to)), assert.AssertionError);
+test('review skills require explicit requests and are registered for both clients', async () => {
+  const global = await readFile(baseAgents, 'utf8');
+  const ps = await readFile(powerInstaller, 'utf8');
+  const sh = await readFile(posixInstaller, 'utf8');
+  for (const name of ['review', 'deep-dive-review', 'security-audit']) {
+    const skill = await readSkill(name);
+    assert.ok(global.includes('`' + name + '`'));
+    assert.match(skill, /^description: .*用户(?:明确|显式)要求/m);
+    assert.equal(ps.split("Name = '" + name + "'").length - 1, 2);
+    assert.equal(sh.split(' ' + name + ':shared').length - 1, 2);
   }
 });
 
-test('workflow reuses verified evidence within each independent review and expands on uncertainty', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assertRule(rules, /适用规则/, /范围/, /阶段/, /版本/, /未提交变更/, /文件路径/, /关键符号/, /已核事实/, /验证结果/, /缺口/);
-  assertRule(rules, /版本/, /环境/, /覆盖范围相符/, /原始结果可核/, /复用验证/);
-  assertRule(rules, /检索失败/, /报告原始错误/, /已查范围/, /不能当作无匹配/);
-  assertRule(rules, /共用证据/, /路径失效/, /跨界风险/, /主代理/, /只由一人补查/, /共享结果/);
-  assertRule(rules, /同阶段同类审核/, /派发前/, /主代理/, /新实例/, /原回复及依据/, /通过项/, /证据位置/, /未决项/, /差异/, /修订证据/, /版本/, /影响范围/);
-  assertRule(rules, /收到回复即按轮保留/, /被审版本/, /未决项/, /完整原文/, /优先.*接收方可访问的引用/, /摘要不能替代/);
-  assertRule(rules, /上轮原回复/, /缺项先补/);
-  assertRule(rules, /引用不可访问/, /补发对应版本原文/, /分段/);
-  assertRule(rules, /原回复确实无法恢复/, /不得沿用/, /重新核查/);
-  assertRule(rules, /独立核对基线/, /复核范围限于/, /未决项/, /变化/, /调用方/, /既有行为/);
-  assertRule(rules, /仅对独立确认未受影响/, /沿用原依据和结论/, /区分复核与沿用项/, /完整覆盖当前版本/);
-  assertRule(rules, /基线不明/, /缺证/, /冲突/, /遗漏/, /新风险/, /扩查/, /范围不明则完整核查/);
-  assertRule(workflowStage(workflow, 'Plan'), /增量复评/, /重新独立评审/);
-  assertRule(workflowStage(workflow, 'Critique'), /全新独立复审者/, /增量复评/);
-});
-
-test('normal requirements reviews use parallel independent reviewers and bound same-version adjudication', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const roles = markdownSection(workflow, '角色选择');
-  const common = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assertRule(roles, /正常或深度档需求评审首轮/, /两位同档专职只读评审员/, /并行独立/, /同一版本和完整范围/);
-  assertRule(roles, /实质争议可例外派/, /未参与首轮/, /只裁决争议项及其影响/);
-  assertRule(roles, /最高需求评审档位/, /已经最高则保持/);
-  assert.match(roles, /该裁决不构成整份需求的第二档复审/);
-  assertRule(common, /除正常或深度档需求评审首轮的规定双评外/, /不重复派发/);
-  assertRule(common, /正常或深度档需求评审的两位首轮评审员/, /各自覆盖完整清单/, /不拆分核查项或互看结论/);
-  assertRule(common, /只审会影响通过状态/, /必需计划内容/, /授权边界/, /验收或用户取舍/);
-  assert.match(common, /同一版本第二轮给出最终定案/);
-  assertRule(common, /最高可用需求评审档位/, /独立裁决/);
-  assertRule(common, /最高档保持不变/, /不得跨 provider/, /借用终审职责/);
-  assertRule(common, /要求补证时由主代理补齐争议材料/, /原裁决者在第二轮定案/);
-  assert.match(common, /无法补证则报告未决项和解除条件/);
-  assertRule(common, /同一版本最多两轮/, /裁决不投票/, /不重审已一致部分/);
-  assert.match(common, /不得按轮次放行/);
-  assertRule(common, /修改后的新版本/, /增量复评/, /新实例/, /新证据可能改变判断时/);
-
-  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
-  assertRule(body, /首轮由两位评审员并行独立核查/, /同一版本的完整范围/, /不拆分核查维度或先互看结论/);
-  assertRule(body, /未参与首轮/, /只裁决争议项及其影响/);
-  assert.match(body, /不得按票数定案/);
-  assertRule(body, /要求补证时由主代理补齐争议材料/, /原裁决者在第二轮定案/);
-  assert.match(body, /无法补证则报告未决项和解除条件/);
-  assertRule(body, /同一版本首轮双评为第一轮/, /争议裁决为第二轮并形成最终结论/);
-  assertRule(body, /修改后的版本须由未参与写入的新实例/, /增量复评/);
-
-  for (const [preset, roleId, phrase] of [
-    ['gpt', 'requirements_review_xhigh', /实质争议裁决/],
-    ['glm', 'requirements_review_max', /实质争议裁决/],
-    ['ds', 'requirements_review_max', /实质争议裁决/],
-  ]) {
-    const text = await readFile(path.join(presetsRoot, preset, 'preset.toml'), 'utf8');
-    const block = text.split(/\[\[(?:codex|zcode)\.role\]\]/).slice(1)
-      .find(candidate => candidate.match(/^id = "([^"]+)"/m)?.[1] === roleId);
-    assert.ok(block, `missing dispute review role: ${preset}/${roleId}`);
-    assert.match(block, phrase);
+test('ordinary review stays separate from multi-round investigations', async () => {
+  const description = async name => (await readSkill(name)).match(/^description: (.+)$/m)?.[1];
+  const ordinary = await description('review');
+  const deep = await description('deep-dive-review');
+  assertRule(ordinary, /用户明确要求/, /代码/, /变更/, /实施产物/, /深度复审/, /上线前复审/);
+  assertRule(deep, /仅在用户明确要求/, /多轮深挖/, /穷尽排查/);
+  assert.doesNotMatch(deep, /上线前|深度复审|常规复审/);
+  for (const name of ['test-strategy', 'security-audit']) {
+    assert.doesNotMatch(await readSkill(name), /deep-dive-review/, name);
   }
 });
 
-test('one review record survives handoff without granting write access', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const rules = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assertRule(rules, /免审不建/, /轻量审核直接复用会话交接和原回复/, /正常审核默认/, /已有计划/, /获准/);
-  assertRule(rules, /只读/, /不能落盘/, /会话/, /恢复限制/);
-  assertRule(rules, /主代理/, /同一份/, /评审记录/, /授权.*限制/, /评审结论/, /能否实施/);
-  assertRule(rules, /派发/, /记录位置/, /版本/, /分工/, /按需引用/, /只补变化和缺口/);
-  assertRule(rules, /公开记录/, /敏感/);
-  assertRule(workflowStage(workflow, 'Plan'), /通过前仅可/, /只读取证/, /按授权维护评审记录/);
-  assertRule(rules, /主代理核对差异/, /仅维护评审记录/, /被审内容未变且无额外审核要求/, /被审版本不变/, /不因此重审/);
-  assert.doesNotMatch(workflowStage(workflow, 'Promote'), /仅(?:追加|维护)评审记录/);
-  assert.doesNotMatch(workflow, /主代理直接交接|正常审核附各范围的评审原结论/);
+test('review only covers implementation and preserves evidence across requested rechecks', async () => {
+  const skill = await readSkill('review');
+  assert.match(skill, /^name: review$/m);
+  assert.doesNotMatch(skill, legacyGate);
+  assertRule(skill, /未参与写入的独立实例/, /用户原话与澄清/, /被审版本/, /未提交变更/, /原始证据位置/);
+  assertRule(skill, /交接/, /上轮结论/, /证据/, /修订差异/);
+  assertRule(skill, /同一核查项/, /在审或已有有效结论/, /不重复派发/);
+  assertRule(skill, /新证据可能改变结论/, /版本未变/, /暂停采信/, /在审或已返回/, /独立核实/);
+  assertRule(skill, /只有/, /当前版本/, /约定范围/, /各范围均明确通过/, /无阻断或未决冲突/, /才.*整体通过/);
+  assertRule(skill, /只补查/, /缺失和受影响/, /不追加全量/);
+  const checklist = await readImplementationChecklist();
+  assertRule(checklist, /增量复评/, /原结论和差异/, /只核未决项、变化及其影响/, /独立确认.*未受影响.*沿用/);
+  assertRule(checklist, /无相关变化且无新证据/, /不重新阻断已解决项/);
+  assert.match(skill, /被审版本、范围、结论、证据和未验证项/);
 });
 
-test('reviewers recheck affected findings on new evidence even within the same version', async () => {
-  const rules = markdownSection(await readFile(skillBase, 'utf8'), '阶段要求').split('### Explore')[0];
-  assertRule(rules, /新证据/, /版本未变/, /暂停采信受影响/, /在审/, /已返回/, /审核者独立核实并更新/);
+test('handoff preserves evidence and limits without adding review gates', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  assertRule(workflow, /交接或压缩上下文/, /用户授权与限制及出处/);
+  assertRule(workflow, /先核原证/, /沉默/, /超时/, /预选项/, /工具审批/, /扩大范围/);
+  assertRule(workflow, /交接涵盖/, /未提交变更/, /验证结果和缺口/);
+  assertRule(workflow, /检索失败/, /原始错误/, /已查范围/, /不能当作无匹配/);
+  assertRule(workflow, /版本、环境和覆盖范围相符/, /原始结果可核/, /复用验证/);
+  assertRule(workflowStage(workflow, 'Work'), /主代理/, /实施、派发、接手或返工前/, /核对操作授权与限制/, /传递授权边界和依据/);
+  const promote = workflowStage(workflow, 'Promote');
+  assertRule(promote, /必要验证未执行/, /零用例/, /全部跳过/, /失败均不能算通过/);
+  assertRule(promote, /最终版本/, /未提交变更/, /验证证据/, /验收条件满足/);
+  assert.doesNotMatch(promote, /评审|复审|送审/);
 });
 
 test('a wait timeout does not transfer ownership and late counterevidence still matters', async () => {
-  const recovery = markdownSection(await readFile(skillBase, 'utf8'), '错误与恢复');
-  assert.match(recovery, /等待超时[^。]*核对[^。]*状态[^。]*输出/);
+  const workflow = await readFile(skillBase, 'utf8');
+  const coordination = markdownSection(workflow, '协作边界');
+  const recovery = markdownSection(workflow, '错误与恢复');
+  assertRule(coordination, /完成通知/, /较长等待/, /避免频繁轮询/);
+  assertRule(coordination, /单纯等待超时/, /尚未收到结果/, /无需例行检查/);
+  assert.doesNotMatch(workflow, /等待超时后核对/);
+  assertRule(recovery, /异常/, /任务中断/, /准备接管/, /核对子代理状态/, /工作区 diff/, /输出/);
   assert.match(recovery, /未确认原任务停止[^。]*不得重派或接管/);
   assert.match(recovery, /确认停止后保留有效结果[^。]*只对缺口撤销原委派再派发/);
   assert.match(recovery, /只采信现任负责人的结论[^。]*迟到回复[^。]*反证[^。]*按新证据处理/);
 });
 
-test('workflow justifies all three recommendations and keeps independent post-review for light changes', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const scope = markdownSection(workflow, '适用范围');
-  assertRule(scope, /主代理先取证/, /整体影响.*推荐等级/);
-  assertRule(scope, /三档/, /提问或开工说明/, /可核事实及出处/, /影响范围/, /理由/, /不另写报告/);
-  assertRule(scope, /缺证先补/, /用户指定等级.*不例外/);
-  assertRule(scope, /各档均须/, /核对授权/, /验证/, /验收/);
-  const tier = name => scope.split(/\r?\n/).find(line => line.includes('**' + name + '**'));
-  const exempt = tier('免审');
-  assertRule(exempt, /无审核要求/, /仅整理/, /错字/, /注释/, /文字/, /格式/, /不改变语义、行为、契约或验收/, /自动免审/);
-  assertRule(exempt, /直接执行/, /主代理.*核对差异.*自检/, /免独立前后审/);
-  const light = tier('轻量审核');
-  assertRule(light, /目标明确/, /影响局部/, /风险低/, /路径清楚/, /可恢复/, /可靠验证/, /推荐/);
-  assertRule(light, /免前审/, /实施后.*须独立复审/);
-  const normal = tier('正常审核');
-  assert.match(normal, /其余实施.*推荐/);
-  assertRule(normal, /开工前.*专职需求评审.*明确通过/, /实施后.*须独立复审/);
-  assert.doesNotMatch(scope, /所有实施任务[^。]*独立需求评审|按整体影响自主分级/);
-  assert.match(workflowStage(workflow, 'Critique'), /轻量审核和正常审核均派发未参与本次写入的独立复审者/);
-  assertRule(workflowStage(workflow, 'Explore'), /简单任务/, /最小改法/, /应保留的行为/, /关键反例/, /证据充分/, /适用项查全/);
-  assertRule(workflowStage(workflow, 'Critique'), /轻量审核/, /独立复审者/);
-  assert.match(workflowStage(workflow, 'Plan'), /优先复用现有路径/);
-  assert.match(workflowStage(workflow, 'Work'), /简单任务[^。]*主代理/);
-});
+const legacyGate = /需求评审|评审需求|前审|requirements[-_]review|免审|轻量审核|正常审核|生效等级|选级|强制底线|升级补审|评审通过记录|首轮双评|Critique/;
 
-test('review choice precedes implementation and is reused only within the same task scope', async () => {
-  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
-  assertRule(scope, /命中底线/, /说明.*事实/, /不问等级/, /不得降档/);
-  assert.match(scope, /按对象.*定级/);
-  assert.match(scope, /明确等级.*优先于审查重点/);
-  assertRule(scope, /等级未定/, /主代理.*先查原问答/, /仅未问/, /前审或实施前.*问一次/);
-  assertRule(scope, /可选档/, /审核环节/, /推荐.*置首/, /说明理由/);
-  assertRule(scope, /无限制/, /三档任选/, /主动免审/);
-  assertRule(scope, /有效选择.*仅限原任务、原范围/, /分阶段/, /修改/, /返工/, /恢复.*沿用/, /不因复杂度变化.*重问或改档/);
-});
-
-test('handoffs distinguish pending questions from verified decisions and retain the original options', async () => {
-  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
-  assertRule(scope, /保留对象和范围/, /推荐.*依据/, /未问/, /待答/, /已选/, /原问题/, /用户原话或答复出处/, /生效等级/);
-  assertRule(scope, /推荐/, /序号/, /以原问题为准/);
-  assertRule(scope, /接手或恢复.*先核原证/, /不凭摘要放行/);
-  assert.match(scope, /待答不重发/);
-  assert.match(scope, /找不回原证[^。]*只澄清缺口/);
-  assertRule(scope, /交接或压缩/, /授权与限制/, /原话或出处/);
-  const protection = markdownSection(await readFile(baseAgents, 'utf8'), '授权与保护');
-  const checkLimits = text => assertRule(text, /用户明确解除前/, /限制持续有效/, /确认设计、选级或评审通过都不能扩大授权/);
-  checkLimits(protection);
-  assert.throws(() => checkLimits(protection.replace('都不能扩大授权', '即可扩大授权')), assert.AssertionError);
-});
-
-test('timeouts, selected defaults and tool approvals cannot choose a review level', async () => {
-  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
-  assertRule(scope, /只采信用户明确指令/, /可核实.*用户提交.*原始答复/);
-  assertRule(scope, /原生选项.*适用/, /区分人工与自动答复.*优先/, /否则.*对话中问/);
-  assertRule(scope, /沉默/, /超时/, /自动继续/, /预选/, /操作审批/, /来源不明/, /均保持待答/, /只读取证或澄清/);
-  assert.match(scope, /选级不授予操作权限/);
-});
-
-test('requested post-review stays scoped to the target and preserves stricter risk gates', async () => {
-  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
-  assert.match(scope, /仅评审时[^。]*不实施/);
-  assertRule(scope, /未指定等级/, /前审或完整审核[^，]*正常/, /仅后审[^，]*轻量/, /泛称审核至少轻量/);
-  assertRule(scope, /排除环节.*只缩小选项/, /不等于免审/);
-  assert.match(scope, /沟通偏好[^。]*不算选级/);
-  assert.match(scope, /冲突[^。]*只澄清分歧/);
-  assert.doesNotMatch(scope, /用户已指定等级或环节[^。]*不再询问/);
-  assert.doesNotMatch(scope, /用户明确要求审核时同样适用/);
-});
-
-test('mandatory review overrides size and risk escalation covers work already done', async () => {
-  const scope = markdownSection(await readFile(skillBase, 'utf8'), '适用范围');
-  const floor = scope.split('\n').find(line => line.includes('正常审核底线优先'));
-  for (const trigger of [
-    '资金', '计费', '权限', '认证', '安全', '隐私', '迁移或删除数据', '不可逆操作',
-    '公共接口', '业务契约', '核心状态转换', '并发', '事务', '缓存一致性', '限流', '重试机制',
-    '重大歧义', '修复根因未明', '影响范围不清', '缺乏可靠验证', '错误后果严重', '实验',
-  ]) assert.ok(floor?.includes(trigger), trigger);
-  assert.match(floor, /均须正常审核.*项目和专项的更严要求仍有效/);
-  assertRule(scope, /强制要求未满足/, /自动免审失效/, /立即暂停受影响的工作和交付/, /无关工作可继续/);
-  assertRule(scope, /回到 Plan/, /确认相关写入.*转派.*全部停止后.*核对最新差异/);
-  assertRule(scope, /命中底线/, /说明新证据/, /自动升级/, /不再选级/);
-  assertRule(scope, /自动免审失效/, /无强制要求/, /首次定级/);
-  assertRule(scope, /按生效等级/, /补审已有差异/);
-  assertRule(scope, /按生效等级建立或接续评审记录/, /授权与限制/, /已有差异/, /有效证据/);
-  assertRule(scope, /升为正常审核/, /原复审不能替代/, /专职需求评审/);
-  assert.match(scope, /未确认停写不得送审或放行/);
-  assertRule(scope, /升为正常审核/, /专职需求评审通过.*才可复工/, /交付前仍须独立复审/);
-  assertRule(scope, /不得因.*降级/, /审核受阻/, /超时/, /角色不可用/);
-});
-
-test('requirements review gates normal implementation and handoff plans even in mixed requests', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const scope = markdownSection(workflow, '适用范围');
-  const plan = workflowStage(workflow, 'Plan');
-  assertRule(scope, /开发者独立执行/, /需求、设计或计划/, /简短/, /与实施同轮交付/, /须专职需求评审/);
-  assert.match(scope, /内部计划随任务分级/);
-  assertRule(scope, /未通过只交.*草案和缺口/, /通过.*不自动授权实施/);
-  assert.match(plan, /用户原话与澄清[^。]*相关代码和测试位置[^。]*阶段计划及版本[^。]*未参与编写的专职只读需求评审员全新实例/);
-  assertRule(plan, /需求评审通过记录/, /阶段/, /范围/, /排除项/, /追溯/, /原始回复/);
-  const checkRecheck = text => {
-    assertRule(text, /仅因交接材料缺失/, /方案和版本未变/, /补齐后/, /原评审员续审/);
-    assertRule(text, /无法续审/, /缺证、不通过或有条件通过/, /方案修订/, /交新实例/, /重新独立评审/);
-  };
-  checkRecheck(plan);
-  assert.throws(() => checkRecheck(plan.replace('交新实例', '交原评审员')), assert.AssertionError);
-  assertRule(markdownSection(workflow, '阶段要求'), /不得投票/, /代签/);
-  assert.match(plan, /单独评审最小验证计划[^。]*隔离范围[^。]*停止条件/);
-  assert.match(workflowStage(workflow, 'Promote'), /阶段验收及约定观察条件满足后[^。]*下一阶段回到 Plan 复核风险和原选择的适用范围/);
-});
-
-function assertWriteGate(text, label) {
-  const [body] = text.split('承担复审或终审时：');
-  assert.match(body, /实施(?:或转派)?前独立核对生效等级、事实依据、适用的用户选择及其来源和强制底线[^。]*按需查工作流“适用范围”和 Work[^。]*正常审核还须核对有效的需求评审通过记录/, label);
-  const leaf = label.includes('write_low');
-  const destination = leaf ? /停止并交回直接委派者/ : /停止并交回主代理/;
-  const stop = body.split('。').find(sentence => sentence.includes('自动免审失效'));
-  assert.match(stop, /缺证、分级不符或自动免审失效/, label);
-  assert.match(stop, destination, label);
-  assert.match(stop, /不自行降级或询问用户/, label);
-  if (leaf) assert.doesNotMatch(body, /交回主代理/, label);
-  assert.doesNotMatch(body, /核对需求评审通过记录，缺失、失效或范围不符就停止并交回/, label);
+function assertWriteGate(body, label) {
+  assert.doesNotMatch(body, legacyGate, label);
+  assertRule(body, /实施(?:或转派)?前/, /独立核对/, /授权来源/, /限制/, /范围/, /版本/, /缺证或不符.*停止并交回直接委派者/);
+  assertRule(body, /返回/, /改动/, /验证结果/, /原始错误/, /未解决问题/);
+  assert.doesNotMatch(body, /(?:每项写入|写入前确认目标)[^。]*回滚[^。]*停止条件/, label);
+  if (label.includes('write_low')) assert.doesNotMatch(body, /交回主代理/, label);
 }
 
-test('requirements review survives delegation, recovery, stale approvals and missing model matches', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const work = workflowStage(workflow, 'Work');
-  const recovery = markdownSection(workflow, '错误与恢复');
-  assert.match(work, /自行实施、派发、转派、接手或返工前核对生效等级及依据（风险事实、适用的用户选择及来源或强制要求）/);
-  assert.match(work, /正常审核须先核对有效的需求评审通过记录，未通过不得实施/);
-  assertRule(work, /自行实施、派发、转派、接手或返工前/, /核对操作授权与限制/);
-  assertRule(work, /委派/, /等级及依据/, /正常审核/, /各范围的评审原结论与依据/);
-  assert.match(work, /写入前复核授权、等级、阶段、版本和范围，缺失或不符则停止并交回/);
-  assert.match(work, /关键假设[^。]*验收口径[^。]*结论失效[^。]*回到 Plan 重评/);
-  assert.match(recovery, /需求评审不适用下述通用回退和自查放行/);
-  assert.match(recovery, /仅可另派符合当前模型路由的独立只读需求评审员/);
-  assertRule(recovery, /无匹配角色/, /超时、结论缺失/, /遵守 Plan 的评审通过前限制/, /不得自行放行/);
-  assert.match(recovery, /中断恢复、并行拆分和主代理接手[^。]*重新核对/);
-  for (const preset of Object.keys(requirementsReviewerNames)) {
-    const dir = path.join(presetsRoot, preset);
-    const blocks = (await readFile(path.join(dir, 'preset.toml'), 'utf8')).split(/\[\[(?:zcode|codex)\.role\]\]/);
-    for (const block of blocks.filter((item) => /^readonly = false$/m.test(item))) {
-      const id = block.match(/^id = "(.+)"$/m)[1];
-      const body = await readFile(path.join(dir, 'roles', id + '.md'), 'utf8');
-      assertWriteGate(body, preset + '/' + id);
+function assertFixAuthorization(body, label) {
+  assert.match(body, /修复前.*用户明确的修复授权、范围和限制/, label);
+  assert.match(body, /只自行修复已核实且获准的阻断项/, label);
+  assert.match(body, /不验收自己的改动/, label);
+}
+
+test('ordinary work, writers and reviewers are free of mandatory grading', async () => {
+  for (const file of [baseAgents, skillBase, skillInterface]) {
+    assert.doesNotMatch(await readFile(file, 'utf8'), legacyGate, file);
+  }
+  for (const preset of ['gpt', 'glm', 'ds']) {
+    const dir = path.join(presetsRoot, preset, 'roles');
+    for (const name of await readdir(dir)) {
+      const body = await readFile(path.join(dir, name), 'utf8');
+      assert.doesNotMatch(body, legacyGate, name);
+      if (name.startsWith('write_')) assertWriteGate(body, name);
+      if (name === 'review_fix.md') assertFixAuthorization(body, name);
     }
   }
 });
 
-test('review effort follows the user goal and material risks', async () => {
-  const global = await readFile(baseAgents, 'utf8');
-  assertRule(global, /默认省略/, /审核过程/, /技术和验证细节/);
-  assertRule(global, /复杂度增加/, /原始目标/, /必要性/);
-  const workflow = await readFile(skillBase, 'utf8');
-  assertRule(workflow, /待答/, /不得按推荐.*放行/);
-  const common = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assertRule(common, /除正常或深度档需求评审首轮的规定双评外/, /同一核查项在审或已有有效结论时不重复派发/);
-  assertRule(common, /派发前/, /核实.*全新实例/, /上轮原回复/);
-  assertRule(common, /连续出现新阻断/, /原始目标/, /更简单的方案/, /分阶段/, /取舍/);
-  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
-  assertRule(body, /明显超出/, /先核实.*必要性/);
-  assertRule(body, /实施者可自行决定/, /无需提前定稿/);
-  assertRule(body, /正确性、安全性、可实施性、授权边界或验收/, /实质影响/, /适用项/);
-});
-
-test('new review blockers require a counterexample and escalations require new evidence or changes', async () => {
-  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
-  const checkEvidence = text => assertRule(text,
-    /^复评新增阻断须指出受影响的需求或契约及具体反例，重新阻断已通过项或将建议升为阻断还须说明新证据或相关变化$/);
-  checkEvidence(body);
-  for (const [from, to] of [
-    ['新增阻断须指出', '新增阻断无需指出'],
-    ['重新阻断已通过项或', ''],
-    ['将建议升为阻断还须说明', '将建议升为阻断无需说明']
-  ]) {
-    assert.throws(() => checkEvidence(body.replace(from, to)), assert.AssertionError, from);
+test('the presets and delivery templates omit requirements review', async () => {
+  for (const preset of Object.keys(reviewRoles)) {
+    const dir = path.join(presetsRoot, preset);
+    const config = await readFile(path.join(dir, 'preset.toml'), 'utf8');
+    assert.doesNotMatch(config, legacyGate);
+    assert.doesNotMatch((await readdir(path.join(dir, 'roles'))).join('\n'), legacyGate);
+    const count = preset === 'gpt' ? 10 : 7;
+    assert.ok(config.includes(count + ' 角色'));
+    assert.equal(config.match(/^id = /gm).length, count);
   }
-});
-
-test('requirements reviewer checks feasibility and traceability without writing or self-approving', async () => {
-  const body = await readFile(path.join(sharedBodiesRoot, 'requirements_review_high.md'), 'utf8');
-  assert.match(body, /升级补审须将已有差异纳入需求评审，不能代替实施后独立复审/);
-  assert.deepEqual([...body.matchAll(/^(\d+)\. /gm)].map(m => Number(m[1])), Array.from({ length: 12 }, (_, i) => i + 1));
-  assert.match(body, /未分工时覆盖[^。]*十二个维度[^。]*分工时只核查分配范围/);
-  assert.match(body, /分工不明[^。]*不自行缩小范围/);
-  assert.match(body, /局部通过不能代表整体通过/);
-  assert.match(body, /简单任务[^。]*最小改法[^。]*既有行为和验收[^。]*不逐维另做调查/);
-  assert.match(body, /适用项查全、证据充分即结束/);
-  assert.match(body, /至少一个[^。]*反例检查边界/);
-  assert.match(body, /回报[^。]*失败检索[^。]*不原样重试/);
-  assertRule(body, /原回复/, /引用不可访问/, /错版/, /关键决策/, /不得沿用/, /向主代理索取/);
-  assertRule(body, /无法直接通信/, /最终回复/, /缺口/, /已核项/, /不通过/);
-  assertRule(body, /缺证/, /冲突/, /新风险/, /沿影响范围扩查/);
-  assert.match(body, /始终只读[^。]*不编辑任何文件[^。]*不做实验[^。]*不派生/);
-  assert.match(body, /独立核对[^。]*源码、配置、调用方及测试/);
-  assertSharedEvidenceHandoff(body, 'requirements_review_high');
-  assertRule(body, /分工内/, /非共用/, /自行只读检索/);
-  assert.match(body, /增量复评[^。]*原阻断[^。]*变化影响[^。]*独立判定当前版本/);
-  assert.match(body, /未参与讨论的开发者[^。]*无需临场猜测关键决策/);
-  assert.match(body, /需求正确性[^\n]*误解、遗漏和过度设计/);
-  assert.match(body, /技术可行性[^\n]*关键假设[^\n]*最小验证[^\n]*不能放行/);
-  assertRule(body, /可行性已有依据/, /验收条件和验证路径明确/, /实施后验证/, /不阻断前审/);
-  assert.match(body, /项目适配性[^\n]*插件边界[^\n]*复用/);
-  assert.match(body, /改造成本[^\n]*模块及数量[^\n]*实施、验证、维护及用户使用成本[^\n]*成本明显更低[^\n]*相同约束/);
-  assert.match(body, /影响范围[^\n]*调用方、数据和外部接口/);
-  assert.match(body, /设计完整性[^\n]*数据结构[^\n]*状态转换、异常行为/);
-  assert.match(body, /兼容与迁移[^\n]*新安装[^\n]*升级[^\n]*历史数据[^\n]*回滚/);
-  assert.match(body, /测试完整性[^\n]*正常、异常、边界和回归/);
-  assert.match(body, /阶段合理性[^\n]*运行观察[^\n]*前一阶段实际结果/);
-  assert.match(await readFile(skillBase, 'utf8'), /本项目、本需求和独立评审任务的原始回复/);
-  assert.match(body, /关键文件、函数或类型及其调用方[^。]*拟新增定义/);
-  assert.match(body, /配置核对默认值[^。]*实际生效值/);
-  assertRule(body, /核实限制的必要性/, /具体取值依据/, /固定阈值/);
-  assertRule(body, /额外功能/, /防御逻辑/, /重复校验/, /必要性/);
-  assertRule(body, /通过前须消除/, /当前阶段/, /关键歧义/);
-  assertRule(body, /需用户决策/, /选项和代价/, /一次性汇总给主代理/, /由主代理询问用户/);
-  assert.match(body, /定量要求[^。]*基线或对照[^。]*测量条件和方法/);
-  assert.match(body, /需求追到任务[^。]*预期断言[^。]*反查每项改动/);
-  assert.match(body, /首行只写“通过”或“不通过”/);
-  assert.match(body, /不通过[^。]*通过项及证据位置[^。]*阻断项[^。]*未核项/);
-  assert.match(body, /适用项未核[^。]*一律不通过/);
-  assert.match(body, /缺少决定性证据，一律不通过/);
-  assert.match(body, /最小补齐动作、责任方和解除条件/);
+  assert.doesNotMatch((await readdir(sharedBodiesRoot)).join('\n'), legacyGate);
   const planner = path.join(repository, 'shared', 'skills', 'project-doc-planner');
   const template = await readFile(path.join(planner, 'references', 'templates', 'plan-template.md'), 'utf8');
-  assert.match(template, /评审记录[^。]*当前阶段和版本的原始结论[^。]*自填“通过”不能作为实施依据/);
+  assert.doesNotMatch(template, /被审版本|评审记录/);
   assert.match(template, /代码依据[^。\n]*关键定义、函数及其调用方/);
   const deepDive = await readFile(path.join(repository, 'shared', 'skills', 'deep-dive-review', 'SKILL.md'), 'utf8');
-  assert.match(deepDive, /修复或写入项目测试[^。]*通过独立需求评审/);
-  assertSingleFixRouting(deepDive);
-});
-
-function assertSingleFixRouting(text) {
-  assert.match(text, /单点(?:\s*bug\s*(?:修复)?|修复)\s*(?:须|应)?按\s*`orchestrate-model-workflow`\s*分级处理/u);
-}
-
-test('workflow keeps single fixes subject to grading across equivalent wording', () => {
-  for (const term of ['单点 bug', '单点 bug 修复', '单点修复']) {
-    const rule = term + '按 `orchestrate-model-workflow` 分级处理。';
-    assertSingleFixRouting(rule);
-    assert.throws(() => assertSingleFixRouting(rule.replace('分级处理', '无需分级处理')), assert.AssertionError);
-    assert.throws(() => assertSingleFixRouting(rule.replace('按', '不按')), assert.AssertionError);
-  }
+  assert.match(deepDive, /修复或写入项目测试[^。]*核对操作授权/);
+  assert.match(deepDive, /普通复审按 `review` 处理/);
+  assert.doesNotMatch(deepDive, /独立需求评审|通过评审的范围/);
 });
 
 test('delegated questions and evidence gaps follow the direct parent chain', async () => {
@@ -881,10 +644,11 @@ test('delegated questions and evidence gaps follow the direct parent chain', asy
 test('GPT write tiers can delegate only simple writes to the write_low leaf', async () => {
   for (const id of ['write_medium', 'write_high']) {
     const body = await readFile(path.join(presetGptRoles, `${id}.md`), 'utf8');
-    const delegation = body.match(/可直接委派的执行子节点仅限 ([^；。]+)/u);
-    assert.ok(delegation, `${id} must list its permitted execution children`);
-    assert.equal(delegation[1], '`{{role:write_low}}`');
-    assertRule(body, /简单写入/, /\{\{role:write_low\}\}/);
+    const children = [...body.matchAll(/\{\{role:(\w+)\}\}/g)].map(match => match[1]);
+    assert.deepEqual([...new Set(children)], ['write_low'], id);
+    assertRule(body, /仅限.*\{\{role:write_low\}\}/, /仅可转派/, /回滚/, /外部副作用/, /验证均可控/, /非共享简单写入/, /禁止继续转派/);
+    assertRule(body, /共享文件/, /数据/, /外部状态/, /串行/);
+    assertRule(body, /实施或转派前/, /独立核对授权/);
     if (id === 'write_high') assertRule(body, /不可用时.*本角色直接负责/, /保留原始.*错误/);
   }
   const leaf = await readFile(path.join(presetGptRoles, 'write_low.md'), 'utf8');
@@ -916,12 +680,10 @@ test('shared role bodies match every generated preset copy', async () => {
   assert.ok(targetText, 'shared body targets must not be empty');
   const targets = targetText.split(/\r?\n/);
   for (const preset of ['gpt', 'glm', 'ds']) {
-    for (const role of ['requirements_review_high', 'review_fix']) {
-      assert.ok(targets.includes(`${preset}/roles/${role}.md`), `missing sync target: ${preset}/${role}`);
-    }
+    assert.ok(targets.includes(`${preset}/roles/review_fix.md`), `missing sync target: ${preset}/review_fix`);
   }
   for (const preset of ['ds', 'glm']) {
-    for (const role of ['review_high', 'review_max', 'write_high']) {
+    for (const role of ['review_high', 'review_max', 'write_high', 'write_max']) {
       assert.ok(targets.includes(`${preset}/roles/${role}.md`), `missing sync target: ${preset}/${role}`);
     }
   }
@@ -1001,8 +763,6 @@ test('all gpt preset roles carry model routing fields', async () => {
     write_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', readonly: 'false', name: 'gpt_6.3_astra_write_high' },
     review_fix: { model: 'gpt-6.3-astra', nativeEffort: 'high', readonly: 'false', name: reviewFixNames.gpt },
     review_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', name: 'gpt_6.3_astra_review_high' },
-    requirements_review_high: { model: 'gpt-6.3-astra', nativeEffort: 'high', name: requirementsReviewerNames.gpt },
-    requirements_review_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: deepReviewerNames.gpt },
     review_xhigh: { model: 'gpt-6.3-astra', nativeEffort: 'xhigh', name: 'gpt_6.3_astra_review_xhigh' },
     final_max: { model: 'gpt-6.3-astra', nativeEffort: 'max', name: 'gpt_6.3_astra_final_max' }
   };
@@ -1032,7 +792,7 @@ test('all gpt preset roles carry model routing fields', async () => {
 test('shared workflow skill stays free of host-specific sources', async () => {
   const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-  for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
+  for (const stage of ['Explore', 'Plan', 'Work', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
   for (const forbidden of [
     'CODEX_HOME', 'ZCODE_HOME', 'agents/ai-vibecode-superpower', '顶层平铺', 'toml role', 'Agent 工具'
   ]) {
@@ -1043,8 +803,6 @@ test('shared workflow skill stays free of host-specific sources', async () => {
   for (const required of [
     '宿主负责子代理',
     '承担写入职责的角色',
-    '承担审核职责的角色',
-    '承担终审职责的角色',
     '继承当前会话模型的子代理',
     '<!-- preset-roles -->'
   ]) {
@@ -1052,73 +810,20 @@ test('shared workflow skill stays free of host-specific sources', async () => {
   }
 });
 
-test('post-review repairs stay with the finder and require independent acceptance after each change', async () => {
-  const text = await readFile(skillBase, 'utf8');
-  const critique = workflowStage(text, 'Critique');
-  assertRule(critique, /常规首轮复审/, /实施后复审与修复职责的全新实例/, /按 Work 交接可写范围及限制/);
-  assertRule(critique, /主代理只协调/, /即使回退也不得接手修复或代签/);
-  assertRule(critique, /仅评审/, /修复后验收/, /深度复审/, /专项审核和终审/, /只读职责/, /首轮同样适用/);
-  assertRule(critique, /先查全分配范围/, /未改动且通过时不追加验收/);
-  assertRule(critique, /blocker/, /本人按 Work 在已授权范围内修复并验证/, /修复前的评审结论/, /不得自签/);
-  assertRule(critique, /每次修复改动被审对象后/, /按原审核要求另派未参与写入的全新独立复审者/, /增量复评只读验收/);
-  assertRule(critique, /只读审核发现阻断/, /原始证据交回原修复者续修/);
-  assertRule(critique, /尚无修复者时派复审与修复实例/, /核实并修复/, /原实例无法续任/, /错误与恢复改派/);
-  assertRule(workflowStage(text, 'Promote'), /除上述复审修复外/, /仅调整文字或格式/, /沿用原结论/);
-  const body = await readFile(path.join(sharedBodiesRoot, 'review_fix.md'), 'utf8');
-  assertRule(body, /只接受主代理直接委派/, /不参与原实施/, /不转派/);
-  assertRule(body, /只自行修复已核实且获准的阻断项/);
-  assertRule(body, /受保护执行/, /停下相关写入/, /主代理核对执行条件/);
-  assertRule(body, /验证证据/, /不验收自己的改动/);
-});
-
-test('workflow rejects pre-review sign-off, stale coverage and repeated disputes', async () => {
-  const workflow = await readFile(skillBase, 'utf8');
-  const promote = workflowStage(workflow, 'Promote');
-  const recovery = markdownSection(workflow, '错误与恢复');
-  const checkAuthority = text => {
-    assertRule(workflowStage(text, 'Critique'), /取证和预审(?:不能|不得)代替正式复审或终审/, /增量复评同样适用/);
-    assertRule(markdownSection(text, '角色选择'), /通用复审和用户确认(?:不能|不得)代替需求评审/);
-  };
-  checkAuthority(workflow);
-  for (const subject of ['取证和预审', '通用复审和用户确认']) {
-    const changed = workflow.replace(new RegExp(subject + '(?:不能|不得)代替'), subject + '可直接代替');
-    assert.throws(() => checkAuthority(changed), assert.AssertionError);
-  }
-  assert.match(promote, /最终版本[^。]*未提交变更[^。]*验证证据/);
-  assert.match(promote, /免审由主代理核实自动免审依据或用户选择仍有效且未触底线[^。]*轻量审核和正常审核须有覆盖最终版本的独立复审通过结论/);
-  assert.match(promote, /一般性安全加固等非阻断建议默认只报告，不自动修改或送审/);
-  assert.match(promote, /主代理核对差异[^。]*仅调整文字或格式[^。]*不影响语义、行为、契约和验收且无额外审核要求[^。]*可沿用原结论[^。]*无需重测或再审/);
-  assert.match(promote, /相关变化或影响不明[^。]*补验[^。]*新的独立复审者增量复评[^。]*回到 Plan/);
-  assert.match(recovery, /替代审核者须能独立承担原审核职责/);
-  const common = markdownSection(workflow, '阶段要求').split('### Explore')[0];
-  assert.match(common, /已解决[^。]*新证据[^。]*不再阻断/);
-  assert.match(common, /结论冲突[^。]*无实质进展[^。]*停止重复送审/);
-  assert.match(common, /独立裁决/);
-  assert.match(common, /不得按轮次放行/);
-});
-
-test('workflow distinguishes report-only review from implementation delivery', async () => {
-  const text = await readFile(skillBase, 'utf8');
-  const critique = workflowStage(text, 'Critique');
-  const promote = workflowStage(text, 'Promote');
-  const work = workflowStage(text, 'Work');
-  assert.match(work, /仅评审时[^。]*被审对象原样/);
-  assert.match(critique, /仅评审任务[^。]*blocker[^。]*证据[^。]*报告/);
-  assert.match(promote, /实施任务[^。]*验收条件满足[^。]*无必需工作遗留/);
-  assert.match(promote, /独立复审通过结论，方可交付/);
-  assert.match(promote, /不授权安装、发布、部署、推送/);
-  assert.match(promote, /仅评审任务[^。]*交付报告[^。]*结论、证据和未验证项/);
-  assert.match(promote, /被审对象[^。]*blocker[^。]*未通过/);
-});
-
-test('workflow routes review, investigation and final acceptance by responsibility', async () => {
-  const text = await readFile(skillBase, 'utf8');
-  const critique = workflowStage(text, 'Critique');
-  assert.match(critique, /常规定案或复审[^。]*承担审核职责的角色/);
-  assert.match(critique, /证据充分[^。]*权衡多项约束[^。]*承担复杂定案或深度复审职责的角色/);
-  assert.match(critique, /证据冲突或根因未明[^；。]*承担升级调查职责的角色/);
-  assert.match(critique, /最终升级验收[^；。]*承担终审职责的角色/);
-  assert.doesNotMatch(critique, /复杂、高不确定性或最终升级验收[^；。]*承担终审职责的角色/);
+test('implementation review is read-only unless the user also requests repair', async () => {
+  const review = await readSkill('review');
+  assertRule(review, /默认只读/, /保留原件/, /报告后结束/);
+  assert.match(review, /用户明确限定的人数、环节和只读要求优先/);
+  assertRule(review, /明确修复授权/, /复审与修复角色/, /授权范围内/, /已核实的阻断项/);
+  assertRule(review, /主代理只协调/, /即使回退也不得接手修复或代签/);
+  assertRule(review, /已获修复授权/, /只读角色发现阻断/, /原始证据/, /原修复者续修/);
+  assertRule(review, /尚无修复者/, /未参与原实施/, /复审与修复实例/);
+  assertRule(review, /原实例无法续任/, /确认原任务停止/, /错误与恢复/, /改派/);
+  assertRule(review, /修复前结论/, /实际差异/, /验证证据/, /不得自签/);
+  assertRule(review, /仅在用户要求复评/, /审核包含修复验收/, /未参与写入的全新只读实例/);
+  assertRule(review, /全局终审.*完整核验/, /其他情况.*增量复评/);
+  assert.match(review, /明确要求全局终审时用一个终审实例独立完整核验/);
+  assert.match(review, /取证和预审不能代替正式复审或终审/);
 });
 
 test('workflow preserves safe work and discloses missing review when no subagent can be created', async () => {
@@ -1126,11 +831,9 @@ test('workflow preserves safe work and discloses missing review when no subagent
   const recovery = markdownSection(text, '错误与恢复');
   assertRule(recovery, /角色或模型不可用/, /回退不得突破.*转派限制/);
   assertRule(recovery, /子代理.*无权改派/, /按角色约定接手/, /无此约定.*交回直接委派者/);
-  const critique = workflowStage(text, 'Critique');
   assert.match(recovery, /没有合适替代且宿主能创建子代理时[^。]*派发[^。]*继承当前会话模型的子代理[^。]*承担原角色职责/);
-  assert.match(recovery, /宿主无法创建子代理时[^。]*原授权、权限和准入条件内安全接手/);
-  assert.match(critique, /宿主无法创建任何子代理时[^。]*错误与恢复[^。]*交付/);
-  assert.match(recovery, /无法取得规定的独立复审或终审[^。]*注明缺口[^。]*只交付进展[^。]*不得以自查放行/);
+  assert.match(recovery, /宿主无法创建子代理时[^。]*原授权、权限和职责范围内安全接手/);
+  assertRule(recovery, /要求独立验收/, /说明缺口/, /不得用自查代替/);
   assert.doesNotMatch(recovery, /独立验收未列为必需项|自查证据[^。]*交付结果/);
 });
 
@@ -1163,14 +866,33 @@ test('workflow fallback cannot cross either group or provider', () => {
 test('workflow checks authorization before selecting protected execution', async () => {
   const text = await readFile(skillBase, 'utf8');
   const work = workflowStage(text, 'Work');
-  const highImpact = work.slice(work.indexOf('涉及不可逆变更')).split('。')[0];
-  const orderedSteps = ['不可逆变更', '先核对已有用户授权', '补齐缺失的授权、回滚和验收条件', '再决定', '保护执行职责的角色'];
-  let previous = -1;
-  for (const step of orderedSteps) {
-    const position = highImpact.indexOf(step);
-    assert.ok(position > previous, `missing or out-of-order authorization step: ${step}`);
-    previous = position;
-  }
+  assertRule(work, /不可逆变更/, /外部副作用/, /共享状态/, /未受控风险/,
+    /先补齐.*授权.*回滚.*验收.*再决定.*保护执行/);
+  assertRule(work, /执行者/, /写入或转派前/, /独立核对/, /授权/, /阶段/, /版本/, /范围/, /缺证或不符.*停止并交回/);
+  const protectedWriter = await readFile(path.join(presetGptRoles, 'write_high.md'), 'utf8');
+  assertRule(protectedWriter, /受保护操作/, /风险/, /回滚/, /验收/, /停止条件/);
+});
+
+test('workflow separates experiments from delivery and checks each stage before continuing', async () => {
+  const workflow = await readFile(skillBase, 'utf8');
+  const plan = workflowStage(workflow, 'Plan');
+  const promote = workflowStage(workflow, 'Promote');
+  assertRule(markdownSection(await readFile(baseAgents, 'utf8'), '协作与验证'), /分阶段实施/, /orchestrate-model-workflow/);
+  assertRule(plan, /方向、成本和依赖/, /可验收成果分阶段/);
+  assertRule(plan, /关键假设缺证/, /授权内/, /最小验证/, /隔离范围/, /预算/, /判据/, /停止条件/);
+  assertRule(plan, /实验结果/, /复核方案/, /不得直接.*交付/);
+  assertRule(promote, /试运行/, /周期或样本/, /指标/, /阈值/, /异常处置/);
+  const checkExit = text => {
+    const gate = text.search(/阶段验收.*约定的观察条件.*均满足后/);
+    assert.ok(gate >= 0, 'stage completion requires acceptance and any agreed observation');
+    const exit = text.slice(gate);
+    assertRule(exit, /有下一阶段.*才回到 Plan/, /实测结果/, /风险/, /原方案.*适用/);
+    assertRule(exit, /单阶段/, /最后一阶段/, /无必要工作遗留/, /直接交付/);
+    assert.equal(text.match(/回到 Plan/g)?.length, 1, 'only a subsequent stage needs another plan');
+  };
+  checkExit(promote);
+  assert.throws(() => checkExit(promote.replace(/有下一阶段.*才回到 Plan/, '一律回到 Plan')), assert.AssertionError);
+  assert.throws(() => checkExit(promote.replace('直接交付', '回到 Plan')), assert.AssertionError);
 });
 
 test('existing design constraints follow the affected behavior through review', async () => {
@@ -1184,19 +906,20 @@ test('existing design constraints follow the affected behavior through review', 
   assertRule(workflowStage(workflow, 'Plan'), /必改与不得改变的行为/, /设计和授权依据/);
   const work = workflowStage(workflow, 'Work');
   assertRule(work, /遗漏的约束/, /立即复核/);
-  assertRule(work, /方案与约束冲突/, /停止该部分/, /回到 Plan/);
-  assertRule(workflowStage(workflow, 'Critique'), /独立对照改动前的设计和行为/, /每处改动的必要性及授权依据/);
+  assertRule(work, /方案与约束冲突/, /目标、关键假设、契约、范围、风险或验收口径改变/, /受影响的结论失效/, /只停止该部分/, /回到 Plan/);
+  assertRule(work, /原范围内修正实现偏差/, /沿用有效结论/);
+  assertRule(await readImplementationChecklist(), /独立对照改动前的设计和行为/, /每处改动的必要性及授权依据/);
 });
 
 test('workflow review checks restraint, impact, proportion and companion changes', async () => {
   const text = await readFile(skillBase, 'utf8');
   const plan = workflowStage(text, 'Plan');
-  const critique = workflowStage(text, 'Critique');
+  const critique = await readImplementationChecklist();
   assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
-  const dispatch = critique.split(/\r?\n\r?\n/).find(p => p.includes('未参与本次写入的独立复审者'));
+  const dispatch = (await readSkill('review')).split(/\r?\n\r?\n/).find(p => p.includes('未参与写入的独立实例'));
   assert.ok(dispatch, 'missing independent review dispatch');
-  for (const required of ['生效等级及可核依据（含适用的选择来源）', '原始目标', '验收条件', '环境与场景', 'Plan 的变更边界', '清单',
-    '当前 diff 或产物', '测试与验证记录', '可访问位置']) {
+  for (const required of ['授权', '用户原话', '验收条件', '环境与场景', '变更边界', '本次核查范围', '](references/implementation.md)',
+    '版本', '当前 diff 或产物', '验证记录']) {
     assert.ok(dispatch.includes(required), `missing review input: ${required}`);
   }
   assert.match(critique, /默认保留需求未要求改变的行为/);
@@ -1206,13 +929,7 @@ test('workflow review checks restraint, impact, proportion and companion changes
   assert.match(critique, /错误处理和命名[^。]*其他配套改动/);
   assert.match(critique, /修复还须核对边界和原先通过的部分/);
 
-  const verdict = critique.split(/\r?\n\r?\n/).find(p => p.includes('裁决项'));
-  assert.deepEqual(verdict?.split(/[，。；]/u).map(part => part.trim()).filter(Boolean), [
-    '命中上表任一条件即阻塞交付', '即使既有行为未变',
-    '越界改动未命中上表且未改变既有行为时', '列为裁决项交用户决定去留', '不因此阻塞交付或重复送审',
-    '该裁决项不影响复审通过', '也不授权主动越界',
-    '复审者仍须明确本范围是否通过'
-  ]);
+  assertRule(critique, /命中 blocker 则判为未通过/, /一般建议/);
 });
 
 // 逐条核对完整条件，避免插入否定或例外后仍命中关键词。行序和断句不影响判级。
@@ -1220,10 +937,10 @@ function assertReviewBlockers(table) {
   const [header, , ...rows] = table.map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
   assert.deepEqual(header, ['核查项', '判定为 blocker 的条件']);
   const expected = new Map([
-    ['需求', ['遗漏必需行为', '违反验收条件', '或缺少必要的验证证据']],
+    ['需求', ['遗漏必需行为', '违反验收条件', '或受影响的行为缺少必要的验证证据']],
     ['安全', ['违反本次适用的安全要求（用户确认不能豁免）', '或本次改动引入或加剧了安全风险且能指出可核实的触发路径和具体后果（仅排除用户知情后明确接受的部分）']],
     ['范围', ['未经用户明确授权改变现行设计', '或越界改变既有行为', '包括新增校验拒绝此前能成功的正常请求']],
-    ['影响', ['破坏调用方或消费者', '无需求依据却修改、删除或跳过既有测试', '或经过改动代码的既有功能缺少验证证据']],
+    ['影响', ['破坏调用方或消费者', '或无需求依据却修改、删除或跳过既有测试']],
     ['实现', ['改动放错层或模块', '或无理由重复已有能力']],
     ['配套', ['未按项目要求同步配套文档或契约']],
     ['修复', ['缺少根因证据或引入回归', '包括破坏此前的修复']]
@@ -1238,7 +955,7 @@ function assertReviewBlockers(table) {
 }
 
 test('workflow blocker conditions stay attached to their verdict across reordering and punctuation changes', async () => {
-  const critique = workflowStage(await readFile(skillBase, 'utf8'), 'Critique');
+  const critique = await readImplementationChecklist();
   const table = critique.match(/^\|.*\|$/gm);
   assertReviewBlockers(table);
   const [header, divider, ...rows] = table;
@@ -1246,6 +963,7 @@ test('workflow blocker conditions stay attached to their verdict across reorderi
   assert.throws(() => assertReviewBlockers([header.replace('判定为', '不判定为'), divider, ...rows]), assert.AssertionError);
   for (const [original, replacement] of [
     ['遗漏必需行为', '遗漏必需行为可放行'],
+    ['受影响的行为', '经过改动代码的全部功能'],
     ['违反本次适用的安全要求', '未采纳一般性安全加固建议'],
     ['用户确认不能豁免', '用户确认即可豁免'],
     ['仅排除用户知情后明确接受的部分', '用户同意方案即排除全部风险'],
@@ -1280,36 +998,34 @@ test('workflow integration roles distinguish planned shared writes from conflict
         assert.throws(() => assertOrdinaryWriter(body + '共享状态可补齐授权后写入。'), assert.AssertionError);
       } else {
         assertRule(body, /负责/, /受保护写入/, /共享状态处理/, /集成/);
-        assertRule(body, /共享状态/, /向主代理说明风险并补齐授权/);
+        assertRule(body, /共享状态/, /向主代理说明风险/, /补齐.*授权/, /回滚/, /验收/, /停止条件/);
         assertRule(body, /按计划串行写入共享文件、数据或外部状态/);
       }
     }
   }
 });
 
-function assertSharedEvidenceHandoff(body, label) {
-  assert.match(body, /共用证据缺口[^。]*跨界风险[^。]*先报主代理[^。]*继续无关检查[^。]*获指派后再补查/, label);
-}
+test('the shared review checklist bounds investigation and verification to actual impact', async () => {
+  const rules = await readImplementationChecklist();
+  assertRule(rules, /原始目标/, /验收条件/, /独立核验/, /分配范围/, /差异/, /产物/, /验证记录/);
+  assertRule(rules, /只查受影响的行为/, /调用方/, /边界/, /适用项查全即止/);
+  assertRule(rules, /缺证/, /冲突/, /新风险/, /只在授权范围内/);
+  assertRule(rules, /边界不明/, /越界/, /交回主代理/, /继续其余检查/);
+  assertRule(rules, /共用证据缺口/, /主代理统一安排/);
+  assertRule(rules, /版本/, /环境/, /覆盖范围相符/, /原始结果可核/, /复用验证/);
+  assertRule(rules, /版本/, /范围/, /结论/, /依据/, /影响/, /未核项/);
+  assertRule(rules, /适用项全部核实/, /无阻断时才通过/);
+  assert.doesNotMatch(rules, /范围不明则完整核查|经过改动代码的既有功能/);
+});
 
-function assertReviewScope(text, id, label) {
-  const body = text;
-  assert.match(body, /实施后复审须独立核对生效等级、事实依据、适用的用户选择及其来源和强制底线[^。]*按需查工作流“适用范围”/, label);
-  assert.match(body, /缺复审清单或必要的分级信息时[^。]*先请主代理补齐/, label);
-  assert.match(body, /轻量审核与正常审核的独立复审标准相同/, label);
-  assert.match(body, /推荐差异不推翻用户选择/, label);
-  assert.doesNotMatch(body, /不再符合轻量条件时/, label);
-  assert.match(body, /轻量任务触及强制底线时不得放行[^。]*主代理回到 Plan 升级补审/, label);
-  assert.match(body, /首轮[^。]*独立核验差异、产物与验证记录/, label);
-  assert.match(body, /单人查全[^。]*分工时查全本范围适用项/, label);
-  assert.match(body, /版本、范围和未核项[^。]*仅对本范围逐项给出结论、依据/, label);
-  assert.match(body, /适用项全部核实且证据充分、符合要求才通过/, label);
-  assertSharedEvidenceHandoff(body, label);
-  assert.doesNotMatch(body, /(?:证据不足|发现关键未知)时停止并请求补充取证/, label);
-  assert.match(body, /简单任务按差异直查关键原始证据和受影响路径/, label);
-  assert.match(body, /版本、环境、范围相符[^。]*原始结果可核时复用验证[^。]*查全且证据充分即停/, label);
-  assert.match(body, /返工只复核未决项、变化及其影响[^。]*独立确认无影响后沿用原依据和结论/, label);
-  assert.match(body, /缺证、冲突、遗漏或新风险[^。]*扩查[^。]*范围不明则完整核查/, label);
-  if (id.endsWith('_max')) assert.match(body, /明确要求的全局终审[^。]*独立完整核验/, label);
+function assertReviewScope(body, id, label) {
+  assert.doesNotMatch(body, legacyGate, label);
+  assertRule(body, /始终只读/, /禁止写入/, /改变外部状态/);
+  assert.match(body, /禁止[^。]*派生子代理|不得[^。]*转交给子代理/, label);
+  assertRule(body, /`review`/, /实施检查清单/, /专项核查.*对应协议/);
+  assertRule(body, /缺少.*清单/, /协议/, /范围不明/, /交回主代理/);
+  assert.doesNotMatch(body, /范围不明则完整核查/, label);
+  if (id.endsWith('_max')) assertRule(body, /全局终审/, /独立核验/, /完整指定范围/);
 }
 
 function assertPreReviewScope(body, label) {
@@ -1327,10 +1043,13 @@ test('pre-review roles return misrouted review requests without signing off', as
 });
 
 test('every review role answers the checklist attached to the dispatch', async () => {
+  const checklist = await readImplementationChecklist();
+  const rules = checklist.split(/\r?\n/).filter(line => line && !line.startsWith('#'));
   for (const [preset, roles] of Object.entries(reviewRoles)) {
     for (const id of Object.keys(roles)) {
       const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
       assertReviewScope(body, id, `${preset}/${id}`);
+      assert.ok(!rules.some(rule => body.includes(rule)), `duplicated checklist in ${preset}/${id}`);
     }
   }
 });
@@ -1338,13 +1057,13 @@ test('every review role answers the checklist attached to the dispatch', async (
 test('workflow omits UI design roles and visual skills while preserving functional checks', async () => {
   const workflow = await readFile(skillBase, 'utf8');
   assert.doesNotMatch(workflow, /界面设计|界面复审|界面定案|视觉重构|设计模式|主任务脚本|visual-aesthetics/);
-  assert.match(workflowStage(workflow, 'Work'), /授权环境[^。]*操作和状态反馈/);
+  assert.match(workflowStage(workflow, 'Promote'), /授权环境[^。]*操作和状态反馈/);
   const references = path.join(repository, 'shared', 'skills', 'project-doc-planner', 'references');
   const standards = await readFile(path.join(references, 'development-standards.md'), 'utf8');
   assert.doesNotMatch(standards, /营销页|装饰标题|大面积渐变|页面结构保持稳定/);
   assert.match(standards, /关键状态必须有可读文字/);
   assert.doesNotMatch(await readFile(path.join(references, 'doc-architecture.md'), 'utf8'), /样式规范\.md/);
-  for (const dir of [sharedBodiesRoot, ...Object.keys(requirementsReviewerNames).map(p => path.join(presetsRoot, p, 'roles'))]) {
+  for (const dir of [sharedBodiesRoot, ...Object.keys(reviewRoles).map(p => path.join(presetsRoot, p, 'roles'))]) {
     assert.ok(!(await readdir(dir)).some(name => name.startsWith('design_')), dir);
   }
   for (const dir of ['shared/skills', 'codex-global-config/skill-assets']) {
@@ -1366,8 +1085,6 @@ test('glm preset keeps model routing and cross references', async () => {
     review_fix: { name: reviewFixNames.glm, model: 'local:glm_main', effort: 'deep', readonly: false },
     review_high: { name: 'glm_5.4_high', model: 'local:glm_main', effort: 'deep', readonly: true },
     review_max: { name: 'glm_5.4_max', model: 'local:glm_main', effort: 'max', readonly: true },
-    requirements_review_high: { name: requirementsReviewerNames.glm, model: 'local:glm_main', effort: 'deep', readonly: true },
-    requirements_review_max: { name: deepReviewerNames.glm, model: 'local:glm_main', effort: 'max', readonly: true },
   };
   const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
   assert.equal(blocks.length, Object.keys(expectedAllocation).length);
@@ -1382,7 +1099,6 @@ test('glm preset keeps model routing and cross references', async () => {
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
     assert.doesNotMatch(block, /^thoughtLevel = /m, `native effort must be absent: ${id}`);
-    if (id.startsWith('requirements_review_')) assert.match(block, /^tools = \["Read", "Glob", "Grep", "WebFetch", "WebSearch"\]$/m);
   }
   const lowBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'flash_low.md'), 'utf8');
   assert.match(lowBody, /建议升级到 `\{\{role:flash_high\}\}` 取证/);
@@ -1401,8 +1117,6 @@ test('ds preset distinguishes implementation, review and repair, and read-only a
     review_fix: { name: reviewFixNames.ds, effort: 'deep', readonly: false },
     review_high: { name: 'ds_4.1_flash_review_high', effort: 'deep', readonly: true },
     review_max: { name: 'ds_4.1_flash_review_max', effort: 'max', readonly: true },
-    requirements_review_high: { name: requirementsReviewerNames.ds, effort: 'deep', readonly: true },
-    requirements_review_max: { name: deepReviewerNames.ds, effort: 'max', readonly: true },
   };
   const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
   assert.equal(blocks.length, Object.keys(expectedAllocation).length);
@@ -1415,7 +1129,6 @@ test('ds preset distinguishes implementation, review and repair, and read-only a
     assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
     assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
     assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
-    if (id.startsWith('requirements_review_')) assert.match(block, /^tools = \["Read", "Glob", "Grep", "WebFetch", "WebSearch"\]$/m);
   }
   const highBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_high.md'), 'utf8');
   for (const id of ['review_fix', ...Object.keys(reviewRoles.ds)]) assert.ok(highBody.includes('{{role:' + id + '}}'));
@@ -1527,6 +1240,10 @@ test('test strategy skill references resolve and installers register it', async 
   const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
   assert.match(text, /^---\r?\nname: test-strategy\r?\n/);
   const decisions = markdownSection(text, '决策步骤');
+  assertRule(decisions, /验证行为/, /功能基线/, /耗时/, /性能测试/);
+  const scenarios = await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8');
+  assert.match(scenarios, /定向命令。能定位时无需.*询问 flow id/);
+  assert.match(scenarios, /禁止连接生产或共享开发数据/);
   assertRule(decisions, /设计阶段/, /TLA\+/, /TLC/, /\]\(references\/formal-verification\.md\)/);
   assertRule(decisions, /输入/, /操作序列/, /属性测试/, /\]\(references\/property-based-tests\.md\)/);
   assertRule(decisions, /并发测试/, /故障注入/, /恢复与一致性验证/, /\]\(references\/concurrency-and-recovery\.md\)/);
@@ -1537,7 +1254,7 @@ test('test strategy skill references resolve and installers register it', async 
   const timing = markdownSection(await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8'), '何时运行');
   for (const guidance of [text, timing]) {
     assert.match(guidance, /最终验收/);
-    assertRule(guidance, /已评审/, /阶段或实验/, /真实环境/, /才能继续/, /授权范围内提前/, /最小相关/);
+    assertRule(guidance, /阶段或实验/, /真实环境/, /才能继续/, /授权范围内提前/, /最小相关/);
   }
   assert.match(timing, /用户明确指定执行时机时以其为准/);
   assert.match(timing, /缺少授权.*暂停依赖该结论/);
@@ -1670,9 +1387,50 @@ for (const platform of ['PowerShell', 'POSIX']) {
     const args = windows
       ? ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', client, '-Preset', preset]
       : ['install.sh', client, preset];
-    await verify(target, home, (groups) => runResult(command,
-      groups ? [...args, windows ? '-Variants' : '--variants', groups] : args, { cwd: repository, env }));
+    await verify(target, home, (groups, ...extra) => runResult(command,
+      [...args, ...(groups ? [windows ? '-Variants' : '--variants', groups] : []), ...extra], { cwd: repository, env }));
   }
+
+  test(platform + ' updates workflow and roles without touching local Codex config', options, async (t) => {
+    await runInstaller(t, 'codex', 'gpt', async (target, home, install) => {
+      const config = path.join(target, 'config.toml');
+      const original = 'model_reasoning_effort = "ultra"\r\nsandbox_mode = "read-only"\r\n[model_providers.local]\r\nrequest_max_retries = 2\r\n';
+      await writeFile(config, original);
+      await writeFile(path.join(target, 'AGENTS.md'), 'previous rules');
+      const result = await install(null, windows ? '-SkipConfig' : '--skip-config');
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /Skipping Codex config\.toml/);
+      assert.equal(await readFile(config, 'utf8'), original);
+      const backups = path.join(target, 'backups');
+      const [backup] = await readdir(backups);
+      assert.equal(await readFile(path.join(backups, backup, 'AGENTS.md'), 'utf8'), 'previous rules');
+      assert.ok(!(await readdir(path.join(backups, backup))).includes('config.toml'));
+      await assertInstalledGlobalInstructions(target);
+      const workflow = await readFile(path.join(target, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
+      await assertInstalledGptRoles(target, workflow);
+      await assertSharedSkillsDeployed(path.join(target, 'skills'), 'codex');
+    });
+  });
+
+  test(platform + ' rejects ZCode example placeholders before installing roles', options, async (t) => {
+    await runInstaller(t, 'zcode', 'ds', async (target, home, install) => {
+      for (const [group, binding] of [
+        ['default', { ds_flash: '<provider-a>/model' }],
+        ['b', { ds_flash_b: '<provider-b>/model' }],
+        ['default', { ds_flash: '<your-deepseek-provider>/model' }],
+        ['default', { ds_flash: 'provider/<your-deepseek-model>' }],
+      ]) {
+        await seedModelBindings(home, binding);
+        const result = await install(group);
+        assert.notEqual(result.code, 0, JSON.stringify(binding));
+        assert.match(result.stdout + result.stderr, /example placeholder/);
+        assert.deepEqual(await readdir(target), []);
+      }
+      await seedModelBindings(home, { ds_flash: 'provider-a/model', ds_flash_b: '<provider-b>/model' });
+      const result = await install('default');
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+    });
+  });
 
   test(platform + ' merges quoted TOML tables and provider keys without expanding user values', options, async (t) => {
     await runInstaller(t, 'codex', 'gpt', async (target, home, install) => {
@@ -1774,7 +1532,9 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
   const codexHome = path.join(root, 'missing', 'nested', '.codex');
   try {
     await mkdir(path.dirname(codexHome), { recursive: true });
-    await mkdir(codexHome, { recursive: true });
+    const managed = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
+    await mkdir(managed, { recursive: true });
+    await writeFile(path.join(managed, 'gpt_6.3_astra_requirements_review_high.toml'), '# previous managed role\n');
     await writeFile(path.join(codexHome, 'config.toml'), 'keep_me = "untouched"\n"custom.setting" = "root quoted"\nmodel = "old"\n\n[desktop.open-in-target-preferences.perPath]\n"/Users/example/project" = "cursor"\n"part=key" = "equals"\n\n[tui.model_availability_nux]\n"gpt-5.5" = true\n\n[model_providers.local]\nname = "local"\nrequest_max_retries = 1\nstream_max_retries = 2\nstream_idle_timeout_ms = 3\nwebsocket_connect_timeout_ms = 4\n\n[agents]\nmax_threads = 1\nmax_depth = 1\n\n[features]\ngoals = false\n\n' + bracketedTables);
     const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', 'gpt'], {
       env: { ...process.env, CODEX_HOME: codexHome },
@@ -1787,7 +1547,6 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     assert.doesNotMatch(installed, /\{\{/);
     assert.doesNotMatch(installed, /ZCODE_HOME/);
     assert.match(installed, /承担写入职责的角色/);
-    assert.match(installed, /承担审核职责的角色/);
     assert.ok(
       await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       'codex skill assets must be installed'
@@ -1932,7 +1691,6 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     assert.doesNotMatch(installed, /\{\{/);
     assert.doesNotMatch(installed, /ZCODE_HOME/);
     assert.match(installed, /承担写入职责的角色/);
-    assert.match(installed, /承担审核职责的角色/);
     assert.doesNotMatch(installed, /<!-- preset-roles -->/);
     assert.ok(
       await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
@@ -2107,6 +1865,11 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     await mkdir(path.join(zcodeHome, 'cli'), { recursive: true });
     await writeFile(path.join(zcodeHome, 'cli', 'config.json'), '{"keep":"me"}\n');
     await seedZcodeSkills(zcodeHome);
+    const agents = path.join(zcodeHome, 'agents');
+    await mkdir(agents);
+    const retired = ['glm_5.4_requirements_review_high.md', 'glm_5.4_requirements_review_max.md'];
+    for (const file of retired) await writeFile(path.join(agents, file), 'previous managed role\n');
+    await writeFile(path.join(agents, '.ai-vibecode-superpower.managed'), retired.join('\n') + '\n');
     const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], {
       env: { ...process.env, USERPROFILE: profileHome, ZCODE_HOME: zcodeHome },
     });
@@ -2122,7 +1885,6 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     assert.doesNotMatch(installedSkill, /\{\{/);
     assert.match(installedSkill, /宿主负责子代理/);
     assert.match(installedSkill, /承担写入职责的角色/);
-    assert.match(installedSkill, /承担审核职责的角色/);
     assert.equal(
       await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       false,
@@ -2130,7 +1892,7 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     );
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
     assert.deepEqual(agentFiles.sort(), glmRoleNames.map((role) => `${role}.md`).sort());
-    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main);
+    await assertInstalledWorkflowRoles(zcodeHome, 'glm', testModelBindings.glm_main);
     for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
@@ -2174,7 +1936,6 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
     assert.doesNotMatch(installedSkill, /\{\{/);
     assert.match(installedSkill, /宿主负责子代理/);
     assert.match(installedSkill, /承担写入职责的角色/);
-    assert.match(installedSkill, /承担审核职责的角色/);
     assert.equal(
       await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       false,
@@ -2183,7 +1944,7 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
     await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
     assert.deepEqual(agentFiles.sort(), glmRoleNames.map((role) => `${role}.md`).sort());
-    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main);
+    await assertInstalledWorkflowRoles(zcodeHome, 'glm', testModelBindings.glm_main);
     for (const [role, expected] of Object.entries(glmModels)) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
@@ -2328,10 +2089,10 @@ test('POSIX zcode installer resolves ds local model bindings', async (t) => {
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /rendered 9 roles\./);
+    assert.match(result.stdout, /rendered 7 roles\./);
     assert.doesNotMatch(result.stdout, /provider variants/);
     await assertInstalledGlobalInstructions(zcodeHome);
-    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
+    await assertInstalledWorkflowRoles(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
     for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.match(text, /^model: "test-provider\/deepseek-v4\.1-flash"$/m, `resolved model missing: ${role}`);
@@ -2358,8 +2119,8 @@ test('POSIX zcode installer expands provider variants and routes skill by model'
       env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /rendered 18 roles\. \(provider variants: b\)/);
-    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
+    assert.match(result.stdout, /rendered 14 roles\. \(provider variants: b\)/);
+    await assertInstalledWorkflowRoles(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
     const agentsDir = path.join(zcodeHome, 'agents');
     const expectedNames = [
       ...baseRoles.map((role) => `${role}.md`),
@@ -2405,8 +2166,8 @@ test('POSIX zcode installer expands glm variants across role model overrides', a
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const agentsDir = path.join(zcodeHome, 'agents');
     assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, glmRoleNames.length * 2);
-    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', testModelBindings.glm_main, { annotated: true });
-    await assertInstalledRequirementsReviewer(zcodeHome, 'glm', 'provider-b/GLM-5.4', { suffix: '_b', annotated: true });
+    await assertInstalledWorkflowRoles(zcodeHome, 'glm', testModelBindings.glm_main, { annotated: true });
+    await assertInstalledWorkflowRoles(zcodeHome, 'glm', 'provider-b/GLM-5.4', { suffix: '_b', annotated: true });
     const skill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     for (const [name, model] of Object.entries(glmModels)) {
       for (const [group, role, binding] of [
@@ -2674,7 +2435,7 @@ test('POSIX zcode installer installs only selected provider groups', async (t) =
     const defaultOnly = await runResult(shell, ['install.sh', 'zcode', 'ds', '--variants', 'default'], { cwd: repository, env });
     assert.equal(defaultOnly.code, 0, `${defaultOnly.stdout}\n${defaultOnly.stderr}`);
     await assertSelectedDsRoutes(zcodeHome, ['default']);
-    assert.match(defaultOnly.stdout, /rendered 9 roles\./);
+    assert.match(defaultOnly.stdout, /rendered 7 roles\./);
     assert.deepEqual(await agentNames(), roles.map((role) => `${role}.md`).sort());
     for (const role of roles) {
       const profile = await readFile(path.join(agentsDir, `${role}.md`), 'utf8');
@@ -2698,7 +2459,7 @@ test('POSIX zcode installer installs only selected provider groups', async (t) =
     const labelsOnly = await runResult(shell, ['install.sh', 'zcode', 'ds', '--variants', 'b,c'], { cwd: repository, env });
     assert.equal(labelsOnly.code, 0, `${labelsOnly.stdout}\n${labelsOnly.stderr}`);
     await assertSelectedDsRoutes(zcodeHome, ['b', 'c']);
-    assert.match(labelsOnly.stdout, /rendered 18 roles\. \(provider variants: b, c; default group not installed\)/);
+    assert.match(labelsOnly.stdout, /rendered 14 roles\. \(provider variants: b, c; default group not installed\)/);
     assert.deepEqual(await agentNames(), [
       ...roles.map((role) => `${role}_b.md`),
       ...roles.map((role) => `${role}_c.md`),
@@ -2811,7 +2572,7 @@ test('PowerShell zcode installer resolves ds local model bindings', { skip: proc
       env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
+    await assertInstalledWorkflowRoles(zcodeHome, 'ds', 'test-provider/deepseek-v4.1-flash');
     for (const role of dsRoleNames) {
       const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
       assert.ok(text.includes('model: "test-provider/deepseek-v4.1-flash"'), `resolved model missing: ${role}`);
@@ -2836,8 +2597,8 @@ test('PowerShell zcode installer expands and cleans provider variants', { skip: 
     const args = ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'];
     const first = await runResult('pwsh.exe', args, { env });
     assert.equal(first.code, 0, `${first.stdout}\n${first.stderr}`);
-    assert.match(first.stdout, /rendered 27 roles\. \(provider variants: b, c\)/);
-    await assertInstalledRequirementsReviewer(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
+    assert.match(first.stdout, /rendered 21 roles\. \(provider variants: b, c\)/);
+    await assertInstalledWorkflowRoles(zcodeHome, 'ds', 'provider-b/deepseek-v4.1-flash', { suffix: '_b', annotated: true });
     const agentsDir = path.join(zcodeHome, 'agents');
     assert.equal((await readdir(agentsDir)).filter((name) => name.endsWith('.md')).length, dsRoleNames.length * 3);
     assert.match(await readFile(path.join(agentsDir, 'ds_4.1_flash_low_b.md'), 'utf8'), /^model: "provider-b\/deepseek-v4\.1-flash"$/m);
@@ -2882,7 +2643,7 @@ test('PowerShell zcode installer installs only selected provider groups', { skip
     const defaultOnly = await runResult('pwsh.exe', [...args, '-Variants', 'default'], { env });
     assert.equal(defaultOnly.code, 0, `${defaultOnly.stdout}\n${defaultOnly.stderr}`);
     await assertSelectedDsRoutes(zcodeHome, ['default']);
-    assert.match(defaultOnly.stdout, /rendered 9 roles\./);
+    assert.match(defaultOnly.stdout, /rendered 7 roles\./);
     assert.deepEqual(await agentNames(), roles.map((role) => `${role}.md`).sort());
 
     const singleLabel = await runResult('pwsh.exe', [...args, '-Variants', 'b'], { env });
@@ -2895,7 +2656,7 @@ test('PowerShell zcode installer installs only selected provider groups', { skip
     const labelsOnly = await runResult('pwsh.exe', [...args, '-Variants', 'b,c'], { env });
     assert.equal(labelsOnly.code, 0, `${labelsOnly.stdout}\n${labelsOnly.stderr}`);
     await assertSelectedDsRoutes(zcodeHome, ['b', 'c']);
-    assert.match(labelsOnly.stdout, /rendered 18 roles\. \(provider variants: b, c; default group not installed\)/);
+    assert.match(labelsOnly.stdout, /rendered 14 roles\. \(provider variants: b, c; default group not installed\)/);
     assert.deepEqual(await agentNames(), [
       ...roles.map((role) => `${role}_b.md`),
       ...roles.map((role) => `${role}_c.md`),
@@ -3424,7 +3185,7 @@ test('deep dive review defaults to report-only and has executable convergence ru
   assert.match(markdownSection(text, '流程'), /攻击轮.*只提供.*台账脉络.*聚焦范围.*攻击点清单/);
   assert.doesNotMatch(discipline, /子代理上下文只含/);
   assert.match(discipline, /禁止投喂全仓/);
-  assertRule(discipline, /修复/, /独立需求评审/, /实施后复审/, /派发/, /交接/, /回退/,
+  assertRule(discipline, /修复/, /派发/, /交接/, /回退/,
     /orchestrate-model-workflow/, /不适用.*兼任.*单实例/);
   assert.match(discipline, /未参与同项假设生成或写入的全新实例执行，可串行使用同一角色/);
   assert.match(discipline, /未指定位置时，问题记录与台账同目录/);
@@ -3449,5 +3210,5 @@ test('deep dive review defaults to report-only and has executable convergence ru
   assert.match(termination, /\| report-only \| 连续 3 轮无新确认项，任何新确认均重置计数 \| 属于新确认，重置计数 \|/);
   assert.match(termination, /已有 C 类待裁决项不重复计数，也不阻塞收口/);
   assertRule(termination, /fix/, /每批落点复核/, /无未处置的 A\/B 类待修项/);
-  assertRule(termination, /需求评审/, /实施后复审/, /受阻/, /不得计为完成/);
+  assertRule(termination, /未验证/, /不得计为完成/);
 });

@@ -22,14 +22,16 @@ description: 设计或更新项目文档架构、根目录 AGENTS.md、开发规
 定性与定量是内容属性，设计、计划和报告都可以涉及。
 
 - **需求/设计（spec）** 定义可观察的行为、边界和判定条件，说明影响决策的取舍、风险和待确认项。量化目标按[定量约束字段说明](references/templates/feature-design-template.md#定量约束字段说明)写清判定标准和测量口径。稳定行为变化先更新已有权威设计，缺少时按项目惯例补建。
-- **计划（plan）** 约定本次范围、验证方法和取证位置。计划不得越权成为需求来源。仅整理或内部重构且不改变 API、schema、权限、UI、错误语义及稳定质量指标时，可用 plan-only，按本次验收条件验证。
+- **计划（plan）** 写清阶段目标、范围、验证方法和取证位置。计划不得越权成为需求来源。仅整理或内部重构且不改变 API、schema、权限、UI、错误语义及稳定质量指标时，可用 plan-only，按本次验收条件验证。
 - **报告（report）** 用实际观察或测量对照契约，区分事实、推断、未验证项和适用边界。低风险任务可直接交付 diff 与验证结果。已有记录能承载证据时直接链接。
+
+执行中保留原始证据，及时记录关键变化、失败和阻塞。阶段交付或交接时汇总验证结果，无需每次测试后改写计划。项目有明确记录时点要求时按其执行。
 
 跨版本验收、多人按同版设计并行交付或明确要求追溯时，在[计划](references/templates/plan-template.md)关联准确的 AC/NFR ID、验证与证据。此时有独立设计就冻结基线，记录 revision、hash、算法、范围和时间，排除 hash 字段本身及执行中变化的计划或报告链接。设计变化后记录影响并重新验证。waiver 只接受执行风险，记录批准人、理由、受影响契约和复验要求，稳定变化仍须回写设计并按需重定基线。
 
 ## 按需选用
 
-- [开发规范](references/development-standards.md)与[根指令](references/root-agents-template.md)指导交付。交给开发者独立执行的需求、设计或计划，即使与实施一并交付也须独立需求评审。评审通过不自动授权实施。内部计划及实施按 `orchestrate-model-workflow` 分级，生产写入、回滚和凭据变更等须核对授权。
+- [开发规范](references/development-standards.md)与[根指令](references/root-agents-template.md)指导交付。交给开发者独立执行的需求、设计或计划应写清目标、范围和验收条件。生产写入、回滚和凭据变更等须核对授权。
 - [架构与指南模板](references/doc-architecture.md#稳定文档与模板映射)适用于长期文档。[记录类模板](references/doc-architecture.md#编号记录模式)用于问题、重构、报告和交付记录。区分[当前待办](references/templates/todo-blockers-template.md)与[条件触发的储备](references/templates/reserve-items-template.md)。
 - [私有资源](references/local-project-resources.md)说明环境隔离、发布与恢复。[清理指南](references/document-cleanup-guide.md)用于重组和归档。删除、覆盖、移动前核对引用、证据与可恢复副本或 Git 记录，不因年代久远删除仍有用途的文档。
 

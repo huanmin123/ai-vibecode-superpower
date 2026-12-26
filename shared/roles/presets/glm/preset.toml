@@ -1,7 +1,6 @@
-# GLM 预设：ZCode 9 角色绑定 GLM-5.3-Flash / GLM-5.4。
 # ZCode 的 providerId/modelId 随账号与套餐变化，预设只写 local:<key>；
 # 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
-description = "GLM 预设：ZCode 9 角色绑定 GLM-5.3-Flash / GLM-5.4。"
+description = "GLM 预设：ZCode 7 角色绑定 GLM-5.3-Flash / GLM-5.4。"
 
 [zcode]
 model = "local:glm_flash"
@@ -37,27 +36,6 @@ description = "复杂契约、受保护写入、共享状态处理与复杂集�
 effort = "max"
 readonly = false
 color = "green"
-
-[[zcode.role]]
-id = "requirements_review_high"
-name = "glm_5.4_requirements_review_high"
-description = "常规档专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-effort = "deep"
-readonly = true
-tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
-color = "purple"
-model = "local:glm_main"
-
-[[zcode.role]]
-id = "requirements_review_max"
-name = "glm_5.4_requirements_review_max"
-body = "requirements_review_high.md"
-description = "深度档与实质争议裁决专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-effort = "max"
-readonly = true
-tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
-color = "purple"
-model = "local:glm_main"
 
 [[zcode.role]]
 id = "review_fix"

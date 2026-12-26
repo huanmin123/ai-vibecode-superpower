@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Client, [string]$Preset, [string]$Variants, [switch]$External, [switch]$UpdateRoleManifest)
+param([string]$Client, [string]$Preset, [string]$Variants, [switch]$External, [switch]$UpdateRoleManifest, [switch]$SkipConfig)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -146,6 +146,10 @@ function Assert-ModelBindingValue([string]$HostSection, [string]$Value, [string]
         $slash = $Value.IndexOf('/')
         if ($slash -lt 0) { throw "Invalid model binding in ${Context}: value must be providerId/modelId" }
         if ($slash -eq 0 -or $slash -eq ($Value.Length - 1)) { throw "Invalid model binding in ${Context}: providerId and modelId must be non-empty" }
+        if ($Value.Substring(0, $slash) -cin @('<your-glm-plan>', '<your-deepseek-provider>', '<provider-a>', '<provider-b>') -or
+            $Value.Substring($slash + 1) -ceq '<your-deepseek-model>') {
+            throw "Invalid model binding in ${Context}: replace the example placeholder with the actual providerId/modelId from ZCode Picker"
+        }
     }
 }
 
@@ -1058,6 +1062,7 @@ $clientProfiles = [ordered]@{
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'review'; Source = (Join-Path $root 'shared\skills\review') },
             @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
             @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
@@ -1072,6 +1077,7 @@ $clientProfiles = [ordered]@{
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'review'; Source = (Join-Path $root 'shared\skills\review') },
             @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
             @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
@@ -1117,6 +1123,7 @@ $Client = $Client.Trim().ToLowerInvariant()
 if (-not $clientProfiles.Contains($Client)) { throw "Unknown client: $Client (supported: $($clientProfiles.Keys -join '|'))" }
 $profile = $clientProfiles[$Client]
 $label = $profile.Label
+if ($SkipConfig -and $Client -ne 'codex') { throw '-SkipConfig is only supported for Codex' }
 
 # provider 组选择只服务 ZCode；Codex 只使用精确键，其他取值直接报错。
 if (-not [string]::IsNullOrWhiteSpace($Variants) -and $profile.HostSection -cne 'zcode') {
@@ -1217,7 +1224,11 @@ if ($profile.Contains('SkillAssets') -and (Test-Path -LiteralPath $profile.Skill
         if (@(Get-ChildItem -LiteralPath $agentDir -Recurse -File).Count -eq 0) { throw "Empty skill asset: $($asset.FullName)" }
     }
 }
-if ($profile.Contains('ConfigTemplate')) { foreach ($path in @($profile.ConfigTemplate, $profile.ProviderSettings)) { if (-not (Test-Path -LiteralPath $path)) { throw "Missing source: $path" } } }
+$existingConfig = $null
+if ($profile.Contains('ConfigTemplate') -and -not $SkipConfig) {
+    foreach ($path in @($profile.ConfigTemplate, $profile.ProviderSettings)) { if (-not (Test-Path -LiteralPath $path)) { throw "Missing source: $path" } }
+    $existingConfig = Join-Path $homePath 'config.toml'
+}
 foreach ($skill in $profile.Skills) {
     if (-not (Test-Path -LiteralPath $skill.Source -PathType Container)) { throw "Missing skill: $($skill.Name)" }
     if (-not (Test-Path -LiteralPath (Join-Path $skill.Source 'SKILL.md') -PathType Leaf)) { throw "Missing SKILL.md for skill: $($skill.Name)" }
@@ -1226,9 +1237,6 @@ if (Test-Path -LiteralPath (Join-Path $profile.Docs 'system')) { throw "$($profi
 Assert-NoReparseChain $root
 Assert-NoReparse $root
 Assert-NoReparseChain $homePath
-
-$existingConfig = $null
-if ($profile.Contains('ConfigTemplate')) { $existingConfig = Join-Path $homePath 'config.toml' }
 
 $stage = Join-Path $homePath ('.install-stage-' + [Guid]::NewGuid().ToString('N'))
 $backup = $null
@@ -1304,7 +1312,13 @@ try {
     }
     Expand-Placeholders $stage $profile.Placeholder $homePath
     # 用户配置中的占位符属于原始值，不参与模板展开。
-    if ($null -ne $existingConfig) { Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml') }
+    if ($SkipConfig) { Write-Host 'Skipping Codex config.toml (-SkipConfig).' }
+    if ($null -ne $existingConfig) {
+        if (Test-Path -LiteralPath $existingConfig) {
+            Write-Host 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and provider retries/timeouts. Use -SkipConfig to keep local settings.'
+        }
+        Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml')
+    }
     # 展开后不得残留任一宿主的 home 占位符或未解析 token，否则宿主会读到错误的文档路径。
     $guardFiles = @((Join-Path $stage 'AGENTS.md')) + @(Get-ChildItem -LiteralPath (Join-Path $stage 'skills') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'SKILL.md' })
     foreach ($guardFile in $guardFiles) {

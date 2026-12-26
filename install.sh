@@ -192,6 +192,7 @@ fi
 
 external_presets=0
 external_presets_prepared=0
+skip_config=0
 variants_spec=
 variants_spec_set=0
 positional_client=
@@ -200,6 +201,10 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --external)
             external_presets=1
+            shift
+            ;;
+        --skip-config)
+            skip_config=1
             shift
             ;;
         --variants)
@@ -216,7 +221,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            printf '%s\n' 'Usage: sh install.sh [--external] [--variants all|default|<label>[,<label>...]] <codex|zcode> [preset]'
+            printf '%s\n' 'Usage: sh install.sh [--external] [--skip-config] [--variants all|default|<label>[,<label>...]] <codex|zcode> [preset]'
             exit 0
             ;;
         --)
@@ -324,10 +329,11 @@ case "$client" in
         source_config=$script_dir/codex-global-config/config.toml
         source_model_provider_settings=$script_dir/codex-global-config/model-provider-settings.toml
         skill_assets_dir=$script_dir/codex-global-config/skill-assets
-        skill_specs='agent-toolchain:shared project-doc-planner:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
-        has_config=1
+        skill_specs='agent-toolchain:shared project-doc-planner:shared review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        if [ "$skip_config" -eq 0 ]; then has_config=1; fi
         ;;
     zcode)
+        [ "$skip_config" -eq 0 ] || die '--skip-config is only supported for Codex'
         client_label=ZCode
         home_env=ZCODE_HOME
         default_home=.zcode
@@ -338,7 +344,7 @@ case "$client" in
         source_instructions=$script_dir/shared/global-instructions.md
         source_docs=$script_dir/zcode-global-config/docs
         skill_assets_dir=
-        skill_specs='agent-toolchain:shared project-doc-planner:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared review:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         ;;
 esac
 
@@ -625,6 +631,11 @@ validate_model_binding_value() {
         vmbv_model=${vmbv_value#*/}
         if [ -z "$vmbv_provider" ] || [ -z "$vmbv_model" ]; then
             die "Invalid model binding in $vmbv_ctx: providerId and modelId must be non-empty"
+        fi
+        if [ "$vmbv_provider" = '<your-glm-plan>' ] || [ "$vmbv_provider" = '<your-deepseek-provider>' ] ||
+           [ "$vmbv_provider" = '<provider-a>' ] || [ "$vmbv_provider" = '<provider-b>' ] ||
+           [ "$vmbv_model" = '<your-deepseek-model>' ]; then
+            die "Invalid model binding in $vmbv_ctx: replace the example placeholder with the actual providerId/modelId from ZCode Picker"
         fi
     fi
 }
@@ -2272,11 +2283,13 @@ while IFS= read -r text_file || [ -n "$text_file" ]; do
 done < "$file_list"
 rm -f "$file_list"
 # 用户配置中的占位符属于原始值，不参与模板展开。
+if [ "$skip_config" -eq 1 ]; then printf '%s\n' 'Skipping Codex config.toml (--skip-config).'; fi
 if [ "$has_config" -eq 1 ]; then
     checked_toml_lines "$source_config" > /dev/null
     checked_toml_lines "$source_model_provider_settings" > /dev/null
     config_input=$source_config
     if path_exists "$client_home/config.toml"; then
+        printf '%s\n' 'Updating Codex config.toml including model, sandbox, approvals, concurrency, features and provider retries/timeouts. Use --skip-config to keep local settings.'
         config_input=$stage_dir/existing-config.toml
         checked_toml_lines "$client_home/config.toml" > "$config_input"
     fi

@@ -1,6 +1,6 @@
 # ZCode 的 providerId/modelId 随账号与自建 provider 变化，预设只写 local:<key>；
 # 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
-description = "DeepSeek 预设：ZCode 9 角色绑定 deepseek-v4.1-flash（6 读 3 写）。"
+description = "DeepSeek 预设：ZCode 7 角色绑定 deepseek-v4.1-flash（4 读 3 写）。"
 
 [zcode]
 model = "local:ds_flash"
@@ -60,22 +60,3 @@ description = "只读深度复审、复杂定案、重大争议裁决与最终�
 effort = "max"
 readonly = true
 color = "cyan"
-
-[[zcode.role]]
-id = "requirements_review_high"
-name = "ds_4.1_flash_requirements_review_high"
-description = "常规档专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-effort = "deep"
-readonly = true
-tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
-color = "purple"
-
-[[zcode.role]]
-id = "requirements_review_max"
-name = "ds_4.1_flash_requirements_review_max"
-body = "requirements_review_high.md"
-description = "深度档与实质争议裁决专职只读需求评审员，独立核对项目证据，判定分配范围内的需求与计划通过或不通过。"
-effort = "max"
-readonly = true
-tools = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
-color = "purple"

@@ -5,10 +5,9 @@
 ## 诊断顺序
 
 1. 对工具可用性不确定的大任务，最多运行一次 `doctor --quick`。
-2. `doctor --quick` 失败、CodeGraph MCP 查询异常，或索引状态可疑时，运行完整 `doctor`。
-3. 完整检查显示工具缺失时，只有接入或修复安装已获授权，才读取 `references/install.md` 并执行该流程。
-4. 完整检查显示 CodeGraph 索引未初始化或异常时，运行 `init-codegraph`；已有索引会执行一次增量同步。
-5. 保留命令输出、退出码和受影响范围。检查失败不表示工具能力不存在，更不允许无证据改用不兼容工具。
+2. 用户要求健康检查时默认运行完整 `doctor`。`doctor --quick` 失败、CodeGraph MCP 查询异常或索引状态可疑时也用完整检查。
+3. 保留命令输出、退出码和受影响范围。仅诊断时报告结果和建议后结束。检查失败不表示工具能力不存在，不得无证据改用不兼容工具。
+4. 仅在已有授权覆盖相应写入时修复。工具缺失按[安装参考](install.md)补齐。完整检查确认索引未初始化或异常时，用 `init-codegraph` 建立索引或增量同步一次。
 
 使用当前加载的 skill 目录中的平台驱动：Windows 用 `agent-toolchain.ps1`，macOS/Linux 用 `agent-toolchain.sh`。所有需要项目上下文的命令都带 `--project <目标绝对目录>`。
 
@@ -21,7 +20,7 @@
 | `init-codegraph` | 建立索引，或同步现有索引 | 仅在未初始化或完整诊断明确需要时使用 |
 | `maintain` | 检查 CodeGraph 状态 | 不做周期性维护 |
 | `maintain --sync` | 显式同步索引 | 仅当 `doctor`、MCP 结果或 `codegraph status` 明确异常时使用一次 |
-| `rollback rtk <版本>` | 切换到已校验的 RTK 版本 | 仅在明确的 RTK 回滚任务中使用；版本目录必须与当前内置 manifest 校验一致 |
+| `rollback rtk <版本>` | 恢复当前内置 manifest 指定的 RTK 版本入口 | 须明确授权并通过版本目录校验，不支持切回其他历史版本 |
 
 ## 日常维护原则
 
