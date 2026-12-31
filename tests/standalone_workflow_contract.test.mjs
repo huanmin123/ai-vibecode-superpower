@@ -405,6 +405,8 @@ test('global instructions route commands and reviews on demand without relaxing 
   assertRule(rules, /仅在用户明确要求时/, /代码或产物复审/, /多轮深挖/, /专项安全审计/);
   assert.match(rules, /不主动询问是否评审/);
   assertRule(rules, /实施后/, /按影响范围/, /自检/, /验证/, /边界/);
+  assertRule(rules, /改变行为或修复缺陷/, /先写/, /失败.*测试/, /观察.*失败/, /最小实现/);
+  assertRule(rules, /先实现后补测试/, /不计为验证证据/);
   assertRule(rules, /明确要求疑难诊断/, /定向核查后/, /证据冲突/, /原因不明/, /debugging-diagnosis/);
   assert.match(text, /部署[^。]*推送[^。]*明确授权/);
   assert.match(text, /已暂存、未暂存和未跟踪/);
@@ -1296,6 +1298,13 @@ test('test strategy skill references resolve and installers register it', async 
   const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
   assert.match(text, /^---\r?\nname: test-strategy\r?\n/);
   const decisions = markdownSection(text, '决策步骤');
+  const tdd = await readFile(path.join(skillDir, 'references', 'tdd-discipline.md'), 'utf8');
+  assertRule(tdd, /先写一个能复现目标行为或缺陷的测试/);
+  assertRule(tdd, /运行该测试/, /确认它因目标缺失或缺陷失败/);
+  assertRule(tdd, /只做让当前失败测试通过所需的最小实现/);
+  assertRule(tdd, /项目没有可运行测试入口/, /不静默跳过/);
+  assertRule(tdd, /按授权采用可复现的替代证据/);
+  assertRule(tdd, /原型/, /生成代码/, /配置/, /文档/);
   assertRule(decisions, /验证行为/, /功能基线/, /耗时/, /性能测试/);
   const scenarios = await readFile(path.join(skillDir, 'references', 'scenario-tests.md'), 'utf8');
   assert.match(scenarios, /定向命令。能定位时无需.*询问 flow id/);

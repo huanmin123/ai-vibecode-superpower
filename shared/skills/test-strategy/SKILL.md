@@ -10,6 +10,7 @@ description: 制定测试策略、覆盖不足或需权衡范围、命令或 tes
 ## 决策步骤
 
 - 按验证缺口查相关章节。范围或命令不明时核实[测试入口](references/selection-and-commands.md)和消费者，包括工具或模型读取的契约。复杂或高风险改动要核实关键路径和失败边界。
+- 实现功能、修复缺陷或改变行为时，按[TDD 改动顺序](references/tdd-discipline.md)先观察失败测试，再做最小实现并验证；原型、生成代码、配置和纯文档按该参考中的例外处理。
 - 复杂交错、乱序或部分失败威胁关键不变量，且可控测试难以覆盖时，在设计阶段考虑 [TLA+ / TLC 模型检查](references/formal-verification.md)。
 - 同一性质应在大量输入组合或操作序列下成立时，用[属性测试](references/property-based-tests.md)验证实现。
 - 多方竞争、保障机制失效或操作结果未知时，按风险组合[并发测试、故障注入、恢复与一致性验证](references/concurrency-and-recovery.md)。

@@ -33,7 +33,13 @@
 
 ### ZCode
 
-先在本机创建或更新绑定文件。用 ZCode Picker 中的实际 `providerId/modelId` 替换示例值。推荐预设 `glm` 需要 `glm_flash` 和 `glm_main`，选 `ds` 只需 `ds_flash`。缺少所需键会导致安装失败，其他键可省略。
+内置 `glm` 和 `ds` 预设通常不需要先写绑定文件：安装器优先采用绑定文件中已写的键；缺失的 `local:<key>` 会按预设声明的 modelId 从本机 ZCode 配置自动匹配（默认 `~/.zcode` 或 `%USERPROFILE%\.zcode`，可用 `ZCODE_HOME` 覆盖；先查 `v2/provider_config.json`，无匹配再查 `v2/config.json`）。
+
+- 唯一候选直接使用，并在安装输出中打印 `Auto-resolved model bindings:`。
+- 命中多个 provider 时，交互终端会列出编号供选择；非交互安装报错并列出候选，此时在绑定文件中显式写出该键后重装。
+- 找不到匹配或配置文件无效时安装失败，安装器会报告未解析的键和自动发现原因；自动解析结果不写回绑定文件。
+
+需要覆盖自动匹配、固定到指定 provider，或多组 provider 变体时，在以下文件只写需要覆盖的键（值取自 ZCode Picker 的 `providerId/modelId`，替换示例值）：
 
 - Windows 使用 `%USERPROFILE%\.ai-vibecode-superpower\model-bindings.toml`
 - macOS / Linux 使用 `~/.ai-vibecode-superpower/model-bindings.toml`

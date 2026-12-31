@@ -94,7 +94,8 @@ function ConvertFrom-PresetValue([string]$Value, [string]$Context) {
 }
 
 function Read-Preset([string]$PresetFile) {
-    $preset = @{ description = $null; sections = [ordered]@{} }
+    $preset = @{ description = $null; sections = [ordered]@{}; bindings = [ordered]@{} }
+    $bindingsTablesSeen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $section = $null
     $allowedRoleKeys = @('id', 'name', 'description', 'effort', 'readonly', 'model', 'body', 'color', 'tools', 'thoughtLevel', 'model_reasoning_effort', 'sandbox_mode', 'skill_desc')
     foreach ($line in Get-Content -LiteralPath $PresetFile -Encoding UTF8) {
@@ -107,11 +108,15 @@ function Read-Preset([string]$PresetFile) {
                 $hostName = $Matches[1]
                 if (-not $preset.sections.Contains($hostName)) { $preset.sections[$hostName] = @{ roles = [Collections.Generic.List[hashtable]]::new() } }
                 $preset.sections[$hostName].roles.Add(@{})
-                $section = @{ Host = $hostName; RoleIndex = $preset.sections[$hostName].roles.Count - 1 }
+                $section = @{ Host = $hostName; RoleIndex = $preset.sections[$hostName].roles.Count - 1; Bindings = $false }
+            } elseif ($table.Value -ceq 'zcode.bindings') {
+                if (-not $bindingsTablesSeen.Add('zcode.bindings')) { throw "Repeated preset table: $trimmed" }
+                $preset.bindings['zcode'] = [hashtable]::new([StringComparer]::Ordinal)
+                $section = @{ Host = 'zcode'; RoleIndex = $null; Bindings = $true }
             } else {
                 if ($table.Value -notin @('zcode', 'codex')) { throw "Unsupported preset table: $trimmed" }
                 if (-not $preset.sections.Contains($table.Value)) { $preset.sections[$table.Value] = @{ roles = [Collections.Generic.List[hashtable]]::new() } }
-                $section = @{ Host = $table.Value; RoleIndex = $null }
+                $section = @{ Host = $table.Value; RoleIndex = $null; Bindings = $false }
             }
             continue
         }
@@ -123,6 +128,19 @@ function Read-Preset([string]$PresetFile) {
             if ($key -ne 'description') { throw "Unsupported preset root key: $key" }
             if ($null -ne $preset.description) { throw 'Repeated preset key: description' }
             $preset.description = ConvertFrom-PresetScalar $trimmed.Substring($separator + 1) 'description'
+        } elseif ($section.Bindings) {
+            $targets = [Collections.Generic.List[string]]::new()
+            $parsed = ConvertFrom-PresetValue $trimmed.Substring($separator + 1) "$($section.Host).bindings/$key"
+            if ($parsed -is [bool]) { throw "Preset binding target must be a string in [$($section.Host).bindings]: $key" }
+            foreach ($item in @($parsed)) {
+                if ($item -isnot [string] -or [string]::IsNullOrEmpty($item)) {
+                    throw "Preset binding target must be a non-empty string in [$($section.Host).bindings]: $key"
+                }
+                $targets.Add([string]$item)
+            }
+            if ($targets.Count -eq 0) { throw "Preset binding target list is empty in [$($section.Host).bindings]: $key" }
+            if ($preset.bindings[$section.Host].Contains($key)) { throw "Repeated preset binding key: $($section.Host)/$key" }
+            $preset.bindings[$section.Host][$key] = [string[]]$targets.ToArray()
         } else {
             if ($null -eq $section.RoleIndex -and $key -ne 'model') { throw "Unsupported preset key in [$($section.Host)]: $key" }
             if ($null -ne $section.RoleIndex -and $key -notin $allowedRoleKeys) { throw "Unsupported preset role key in [$($section.Host)]: $key" }
@@ -134,6 +152,9 @@ function Read-Preset([string]$PresetFile) {
     }
     if ($null -eq $preset.description) { throw "Preset description missing: $PresetFile" }
     if ($preset.sections.Count -eq 0) { throw "Preset has no host section: $PresetFile" }
+    foreach ($bindingHost in $preset.bindings.Keys) {
+        if (-not $preset.sections.Contains($bindingHost)) { throw "Preset binding table [$bindingHost.bindings] requires [$bindingHost] section: $PresetFile" }
+    }
     return $preset
 }
 
@@ -184,12 +205,188 @@ function Read-ModelBindings([string]$Path, [string]$HostSection) {
             throw "Model binding value must be a double-quoted string in ${Path}:${lineNumber}: $($section)/$key"
         }
         $value = [string](ConvertFrom-PresetScalar $rawValue "${Path}:${lineNumber} ($($section)/$key)")
-        if ($section -ceq $HostSection) { $bindings[$key] = @{ Value = $value; Line = $lineNumber } }
+        if ($section -ceq $HostSection) { $bindings[$key] = @{ Value = $value; Line = $lineNumber; Source = "${Path}:${lineNumber}"; Auto = $false } }
     }
     return $bindings
 }
 
-function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string]$BindingsFile, [string]$VariantsSpec, [bool]$Interactive) {
+function Get-JsonValue($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function Get-JsonItems($Value) {
+    if ($null -eq $Value) { return @() }
+    if ($Value -is [string]) { return @($Value) }
+    if ($Value -is [System.Collections.IEnumerable]) { return @($Value) }
+    return @($Value)
+}
+
+function Read-ZcodeJsonFile([string]$Path) {
+    try {
+        $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($text)) { throw 'empty JSON' }
+        return ($text | ConvertFrom-Json -Depth 100)
+    } catch {
+        throw "Could not parse ZCode provider config: ${Path}: $($_.Exception.Message)"
+    }
+}
+
+function Get-ZcodeProviderConfigCandidates([string]$Path) {
+    $doc = Read-ZcodeJsonFile $Path
+    $config = Get-JsonValue $doc 'config'
+    $providerConfigRules = Get-JsonValue $config 'providerConfigRules'
+    $rules = @(Get-JsonItems (Get-JsonValue $providerConfigRules 'providerRules'))
+    $modelConfigRules = Get-JsonValue $config 'modelConfigRules'
+    $modelRules = @(Get-JsonItems (Get-JsonValue $modelConfigRules 'providerModelRules'))
+    $candidates = [Collections.Generic.List[hashtable]]::new()
+    foreach ($rule in $rules) {
+        if ($null -eq $rule) { continue }
+        $providerId = [string](Get-JsonValue $rule 'providerId')
+        if ([string]::IsNullOrWhiteSpace($providerId)) { continue }
+        $ruleConfig = Get-JsonValue $rule 'config'
+        $models = [Collections.Generic.List[string]]::new()
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($field in @('modelOrder', 'personalModelIds')) {
+            foreach ($modelId in @(Get-JsonItems (Get-JsonValue $ruleConfig $field))) {
+                if ($modelId -is [string] -and $modelId.Length -gt 0 -and $seen.Add($modelId)) { $models.Add($modelId) }
+            }
+        }
+        if ($models.Count -eq 0) {
+            foreach ($modelRule in $modelRules) {
+                if ($null -eq $modelRule) { continue }
+                if ([string](Get-JsonValue $modelRule 'providerId') -cne $providerId) { continue }
+                $modelConfig = Get-JsonValue $modelRule 'config'
+                $enabledValue = Get-JsonValue $modelConfig 'enabled'
+                if ($enabledValue -is [bool] -and -not $enabledValue) { continue }
+                $modelId = Get-JsonValue $modelRule 'modelId'
+                if ($modelId -is [string] -and $modelId.Length -gt 0 -and $seen.Add($modelId)) { $models.Add($modelId) }
+            }
+        }
+        foreach ($modelId in $models) {
+            $candidates.Add(@{ ProviderId = $providerId; ModelId = $modelId; Source = $Path })
+        }
+    }
+    return $candidates
+}
+
+function Get-ZcodeConfigCandidates([string]$Path) {
+    $doc = Read-ZcodeJsonFile $Path
+    $providerNode = Get-JsonValue $doc 'provider'
+    $candidates = [Collections.Generic.List[hashtable]]::new()
+    if ($null -eq $providerNode) { return $candidates }
+    foreach ($property in $providerNode.PSObject.Properties) {
+        $providerId = [string]$property.Name
+        $providerValue = $property.Value
+        $enabledValue = Get-JsonValue $providerValue 'enabled'
+        if ($enabledValue -is [bool] -and -not $enabledValue) { continue }
+        $disabledReason = Get-JsonValue $providerValue 'systemDisabledReason'
+        if ($disabledReason -is [string] -and $disabledReason.Length -gt 0) { continue }
+        $modelsNode = Get-JsonValue $providerValue 'models'
+        if ($null -eq $modelsNode) { continue }
+        foreach ($modelProperty in $modelsNode.PSObject.Properties) {
+            $candidates.Add(@{ ProviderId = $providerId; ModelId = [string]$modelProperty.Name; Source = $Path })
+        }
+    }
+    return $candidates
+}
+
+function Add-ZcodeAutoBindings([hashtable]$Preset, [string]$HostSection, [string]$BindingsFile, [string[]]$MissingKeys, [string]$ZcodeHome, [bool]$Interactive, [hashtable]$Bindings) {
+    $unresolved = [Collections.Generic.List[string]]::new()
+    if ($HostSection -cne 'zcode' -or $MissingKeys.Count -eq 0) { return $unresolved }
+    $targetsRoot = if ($Preset.Contains('bindings') -and $Preset.bindings.Contains($HostSection)) { $Preset.bindings[$HostSection] } else { [ordered]@{} }
+    $primaryPath = if (-not [string]::IsNullOrWhiteSpace($ZcodeHome)) { Join-Path (Join-Path $ZcodeHome 'v2') 'provider_config.json' } else { $null }
+    $secondaryPath = if (-not [string]::IsNullOrWhiteSpace($ZcodeHome)) { Join-Path (Join-Path $ZcodeHome 'v2') 'config.json' } else { $null }
+    $primaryCandidates = $null
+    $secondaryCandidates = $null
+    $notices = [Collections.Generic.List[string]]::new()
+    foreach ($key in $MissingKeys) {
+        $targets = [string[]]@()
+        if ($targetsRoot.Contains($key)) { $targets = [string[]]@($targetsRoot[$key]) }
+        if ($targets.Count -eq 0) {
+            $unresolved.Add("$key (no [zcode.bindings] match target)")
+            continue
+        }
+        $foundCandidates = @()
+        $matchedTarget = $null
+        $sourcePath = $null
+        $sources = @(
+            @{ Path = $primaryPath; Kind = 'provider_config' },
+            @{ Path = $secondaryPath; Kind = 'config' }
+        )
+        foreach ($source in $sources) {
+            $sourceFile = [string]$source.Path
+            if ([string]::IsNullOrWhiteSpace($sourceFile) -or -not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) { continue }
+            if ($source.Kind -ceq 'provider_config') {
+                if ($null -eq $primaryCandidates) { $primaryCandidates = @(Get-ZcodeProviderConfigCandidates $sourceFile) }
+                $candidates = $primaryCandidates
+            } else {
+                if ($null -eq $secondaryCandidates) { $secondaryCandidates = @(Get-ZcodeConfigCandidates $sourceFile) }
+                $candidates = $secondaryCandidates
+            }
+            foreach ($target in $targets) {
+                $candidateMatches = [Collections.Generic.List[hashtable]]::new()
+                $seenPairs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($candidate in $candidates) {
+                    if (-not $candidate.ModelId.Equals($target, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    $pair = "$($candidate.ProviderId)/$($candidate.ModelId)"
+                    if ($seenPairs.Add($pair)) { $candidateMatches.Add($candidate) }
+                }
+                if ($candidateMatches.Count -gt 0) {
+                    $foundCandidates = @($candidateMatches.ToArray())
+                    $matchedTarget = $target
+                    $sourcePath = $sourceFile
+                    break
+                }
+            }
+            if ($foundCandidates.Count -gt 0) { break }
+        }
+        if ($foundCandidates.Count -eq 0) {
+            $unresolved.Add("$key (no configured ZCode provider matches: $($targets -join ', '))")
+            continue
+        }
+        $chosen = $null
+        if ($foundCandidates.Count -eq 1) {
+            $chosen = $foundCandidates[0]
+        } elseif ($Interactive) {
+            Write-Host "Multiple ZCode providers match model binding '$key' (model '$matchedTarget'):"
+            for ($index = 0; $index -lt $foundCandidates.Count; $index++) {
+                Write-Host ("  {0}) {1}/{2}" -f ($index + 1), $foundCandidates[$index].ProviderId, $foundCandidates[$index].ModelId)
+            }
+            while ($true) {
+                $choice = Read-Host "Select provider for $key (number, empty = cancel)"
+                if ([string]::IsNullOrWhiteSpace($choice)) { throw "No provider selected for model binding '$key' in ${BindingsFile} [$HostSection]" }
+                $number = 0
+                if ($choice -match '^\d+$' -and [int]::TryParse($choice, [ref]$number) -and $number -ge 1 -and $number -le $foundCandidates.Count) {
+                    $chosen = $foundCandidates[$number - 1]
+                    break
+                }
+                Write-Host "Invalid selection: $choice"
+            }
+        } else {
+            $lines = @($foundCandidates | ForEach-Object { "  - $($_.ProviderId)/$($_.ModelId)" })
+            throw "Multiple ZCode providers match model binding '$key' (model '$matchedTarget'):`n$($lines -join "`n")`nSet $key explicitly in $BindingsFile [$HostSection] and rerun."
+        }
+        $value = "$($chosen.ProviderId)/$($chosen.ModelId)"
+        $autoSource = "$sourcePath (auto-detected)"
+        Assert-ModelBindingValue $HostSection $value "$autoSource ($HostSection/$key)"
+        $Bindings[$key] = @{ Value = $value; Line = 0; Source = $autoSource; Auto = $true }
+        $notices.Add("  $key -> $value (from $sourcePath)")
+    }
+    if ($notices.Count -gt 0) {
+        Write-Host 'Auto-resolved model bindings:'
+        foreach ($line in $notices) { Write-Host $line }
+    }
+    return $unresolved
+}
+
+function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string]$BindingsFile, [string]$VariantsSpec, [bool]$Interactive, [string]$ZcodeHome) {
     $hostTable = $Preset.sections[$HostSection]
     $required = [Collections.Generic.List[string]]::new()
     foreach ($role in $hostTable.roles) {
@@ -208,17 +405,42 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
     $labels = [Collections.Generic.List[string]]::new()
     $variantModels = [hashtable]::new([StringComparer]::Ordinal)
     $resolution = @{ Labels = $labels; Models = $variantModels; File = $BindingsFile; Default = $true; SingleLabel = $null }
+    if ($Preset.Contains('bindings') -and $Preset.bindings.Contains($HostSection)) {
+        foreach ($bindingKey in @($Preset.bindings[$HostSection].Keys)) {
+            if (-not $required.Contains($bindingKey)) {
+                throw "Preset binding match [$HostSection/$bindingKey] references no local:$bindingKey role"
+            }
+        }
+    }
     if ($required.Count -eq 0) { return $resolution }
     $requiredDisplay = $required -join ', '
     if ([string]::IsNullOrWhiteSpace($BindingsFile)) {
         throw "Cannot resolve model bindings file: USERPROFILE is not set (required keys in [$HostSection]: $requiredDisplay)"
     }
-    if (-not (Test-Path -LiteralPath $BindingsFile -PathType Leaf)) {
+    $bindings = [hashtable]::new([StringComparer]::Ordinal)
+    $fileExists = Test-Path -LiteralPath $BindingsFile -PathType Leaf
+    if ($fileExists) {
+        $bindings = Read-ModelBindings $BindingsFile $HostSection
+    } elseif ($HostSection -cne 'zcode') {
         throw "Model bindings file not found: $BindingsFile (required keys in [$HostSection]: $requiredDisplay)"
     }
-    $bindings = Read-ModelBindings $BindingsFile $HostSection
     $missing = @($required | Where-Object { -not $bindings.ContainsKey($_) })
-    if ($missing.Count -gt 0) { throw "Missing model binding keys in ${BindingsFile} [$HostSection]: $($missing -join ', ')" }
+    $unresolved = @()
+    if ($missing.Count -gt 0) {
+        if ($HostSection -ceq 'zcode') {
+            $unresolved = @(Add-ZcodeAutoBindings $Preset $HostSection $BindingsFile $missing $ZcodeHome $Interactive $bindings)
+        }
+        $missing = @($required | Where-Object { -not $bindings.ContainsKey($_) })
+    }
+    if ($missing.Count -gt 0) {
+        if ($fileExists) {
+            if ($HostSection -ceq 'zcode') {
+                throw "Missing model binding keys in ${BindingsFile} [$HostSection]: $($missing -join ', '); ZCode auto-discovery could not resolve: $($unresolved -join '; ')"
+            }
+            throw "Missing model binding keys in ${BindingsFile} [$HostSection]: $($missing -join ', ')"
+        }
+        throw "Model bindings file not found: $BindingsFile (required keys in [$HostSection]: $requiredDisplay); ZCode auto-discovery could not resolve: $($unresolved -join '; ')"
+    }
 
     # 枚举可用 provider 组：default 是精确键组；<key>_<label> 是额外组。
     # 只枚举绑定文件显式写出的键；覆盖性留到选择后只对选中组校验。
@@ -320,7 +542,7 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
         foreach ($key in $required) {
             $bindingKey = $key + '_' + $singleLabel
             $binding = $bindings[$bindingKey]
-            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$bindingKey)"
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "$($binding.Source) ($HostSection/$bindingKey)"
         }
         foreach ($role in $hostTable.roles) {
             if ($role.Contains('localKey')) {
@@ -347,7 +569,7 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
     if ($defaultSelected) {
         foreach ($key in $required) {
             $binding = $bindings[$key]
-            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$key)"
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "$($binding.Source) ($HostSection/$key)"
             $seen = $key + "`t" + [string]$binding.Value
             if ($seenValues.ContainsKey($seen)) { throw "Duplicate model binding value in ${BindingsFile} [$HostSection]" }
             $seenValues[$seen] = $true
@@ -357,7 +579,7 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
         foreach ($key in $required) {
             $variantKey = "${key}_${variantLabel}"
             $binding = $bindings[$variantKey]
-            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$variantKey)"
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "$($binding.Source) ($HostSection/$variantKey)"
             $seen = $key + "`t" + [string]$binding.Value
             if ($seenValues.ContainsKey($seen)) { throw "Duplicate model binding value in ${BindingsFile} [$HostSection]" }
             $seenValues[$seen] = $true
@@ -385,7 +607,7 @@ function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string
             $binding = $bindings[$key]
             # 只校验被选中组：默认组未选中时其角色不渲染，只保留值供副本标注使用。
             if ($defaultSelected) {
-                Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$key)"
+                Assert-ModelBindingValue $HostSection ([string]$binding.Value) "$($binding.Source) ($HostSection/$key)"
             }
             $role['model'] = [string]$binding.Value
             # 多组安装但未选中默认组时，变体化角色只在 label 副本中渲染。
@@ -1224,7 +1446,11 @@ $isManagedPreset = $presetDir.TrimEnd('\').StartsWith($presetsRoot.TrimEnd('\') 
 if ($isManagedPreset) { Assert-PresetSources $presetsRoot ([IO.Path]::GetFileName($presetDir.TrimEnd('\'))) $presetManifest }
 $presetData = Read-Preset $presetFile
 if (-not $presetData.sections.Contains($profile.HostSection)) { throw "Preset '$presetName' has no [$($profile.HostSection)] section and cannot be installed for $label" }
-$modelResolution = Resolve-ModelBindings $presetData $profile.HostSection $modelBindingsFile $Variants (-not [Console]::IsInputRedirected)
+$profilePath = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+$homeEnvValue = [Environment]::GetEnvironmentVariable($profile.HomeEnv)
+$homePath = if ($homeEnvValue) { [IO.Path]::GetFullPath($homeEnvValue) } else { [IO.Path]::GetFullPath((Join-Path $profilePath $profile.DefaultHome)) }
+if ([string]::IsNullOrWhiteSpace($homePath) -or [IO.Path]::GetPathRoot($homePath).TrimEnd('\') -eq $homePath.TrimEnd('\')) { throw "Refusing unsafe $label home: $homePath" }
+$modelResolution = Resolve-ModelBindings $presetData $profile.HostSection $modelBindingsFile $Variants (-not [Console]::IsInputRedirected) $homePath
 Expand-ModelVariants $presetData $profile.HostSection $modelResolution
 $rendered = Convert-PresetToHostFiles $presetData $profile.HostSection $profile.RoleKind $presetDir
 $expectedRoleCount = $rendered.Count
@@ -1236,11 +1462,6 @@ if ($modelResolution.Labels.Count -gt 0) {
 } elseif ($null -ne $modelResolution.SingleLabel) {
     $variantLabelsNote = ' (provider group: ' + [string]$modelResolution.SingleLabel + ')'
 }
-
-$profilePath = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
-$homeEnvValue = [Environment]::GetEnvironmentVariable($profile.HomeEnv)
-$homePath = if ($homeEnvValue) { [IO.Path]::GetFullPath($homeEnvValue) } else { [IO.Path]::GetFullPath((Join-Path $profilePath $profile.DefaultHome)) }
-if ([string]::IsNullOrWhiteSpace($homePath) -or [IO.Path]::GetPathRoot($homePath).TrimEnd('\') -eq $homePath.TrimEnd('\')) { throw "Refusing unsafe $label home: $homePath" }
 
 foreach ($path in @($presetsRoot, $profile.Docs, $profile.Instructions)) { if (-not (Test-Path -LiteralPath $path)) { throw "Missing source: $path" } }
 if ($profile.Contains('SkillAssets') -and -not (Test-Path -LiteralPath $profile.SkillAssets)) { throw "Missing source: $($profile.SkillAssets)" }

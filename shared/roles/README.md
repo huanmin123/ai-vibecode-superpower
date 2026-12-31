@@ -6,7 +6,7 @@
 
 内置和外部预设共用一套 schema。可以复制预设或从头编写，新增模型方案无需改安装器。两个宿主可以共用角色正文，机器相关的模型 ID 放在[本地绑定文件](#本地模型绑定)。
 
-角色集合在安装时确定。安装器检查声明和绑定格式，不探测本机 provider、不验证模型是否可用，也不在运行时增删角色。
+角色集合在安装时确定。安装器检查声明和绑定格式；ZCode 在显式绑定缺失时只按预设声明的 modelId 匹配本机配置，不调用 provider、不验证模型是否可用；Codex 不读取本机模型配置。也不在运行时增删角色。
 
 ## 预设目录结构
 
@@ -30,6 +30,11 @@ description = "ZCode 单角色示例，绑定 GLM-5.3-Flash。"
 [zcode]
 # 宿主角色默认 model；local:<key> 在安装时解析。
 model = "local:glm_flash"
+
+# 可选：显式绑定缺失时，按 modelId 从 ZCode 本机配置自动匹配。
+# 键须被 [zcode] 的 local:<key> 引用；值为 modelId，或按优先顺序尝试的 modelId 列表。
+[zcode.bindings]
+glm_flash = "GLM-5.3-Flash"
 
 [[zcode.role]]
 # id 在当前宿主小节内唯一，对应 roles/flash_low.md，并用于角色互引。
@@ -63,6 +68,7 @@ readonly = true
 - 顶层和每个角色都须提供 `description`。安装菜单显示顶层描述。至少声明一个宿主小节 `[zcode]` 或 `[codex]`，安装时只翻译目标小节。
 - 先取角色块的 `model`，未指定时用宿主小节的默认值。两者都缺失时报错。具体值原样写入，须非空。
 - `local:` 是保留前缀。以它开头的值一律按[本地绑定](#本地模型绑定)解析，`<key>` 须匹配 `^[A-Za-z][A-Za-z0-9_-]*$`。
+- 可选的 `[zcode.bindings]` 仅用于 ZCode 自动匹配：键须被 `[zcode]` 中的某个 `local:<key>` 引用，每个键映射到一个 `modelId` 或非空 `modelId` 列表；重复键、空列表、空目标或非字符串目标报错。列表按顺序尝试，前一目标无匹配才尝试下一目标；匹配整个 `modelId`，不区分 ASCII 大小写。Codex 不支持自动匹配。
 - 同一宿主小节内，`id` 和 `name` 均必填且各自唯一。`id` 匹配 `^[A-Za-z0-9][A-Za-z0-9_-]*$`，`name` 匹配 `^[A-Za-z0-9][A-Za-z0-9._-]*$`。推荐按 `模型_版本_类型_思考档` 命名，如 `glm_5.3_flash_low`。仅[多组安装](#多-provider-变体)会追加后缀。
 - `effort`（`basic`、`deep`、`max`）和目标宿主原生档位字段（ZCode 的 `thoughtLevel`、Codex 的 `model_reasoning_effort`）必须且只能提供一个。
 - `readonly` 为布尔值，默认 `true`，表明角色负有只读职责。设为 `false` 时继承宿主工具，写入范围由角色正文约束。实际隔离能力见[翻译规则](#翻译规则)。
@@ -70,7 +76,7 @@ readonly = true
 
 ## 本地模型绑定
 
-ZCode 中的模型值取自本机 Picker。只在所选宿主实际引用 `local:<key>` 时读取以下文件，内置和外部预设均适用。
+ZCode 中的模型值取自本机 Picker。只在所选宿主实际引用 `local:<key>` 时读取以下文件，内置和外部预设均适用。绑定文件是可选覆盖：文件缺失或缺少所需键时，ZCode 按预设的 `[zcode.bindings]` 自动匹配；Codex 仍要求文件提供全部键。
 
 - macOS / Linux 使用 `~/.ai-vibecode-superpower/model-bindings.toml`
 - Windows 使用 `%USERPROFILE%\.ai-vibecode-superpower\model-bindings.toml`
@@ -86,11 +92,22 @@ glm_flash  = "<your-glm-plan>/GLM-5.3-Flash"
 glm_main   = "<your-glm-plan>/GLM-5.4"
 ```
 
-1. **先查精确键。** 每个引用的 `local:<key>` 都须有同名键 `<key>`，即使只安装后缀组。缺失的精确键一次汇总报错。
-2. **再查选中的值。** 绑定值须非空，不得以 `local:` 开头或包含控制字符。ZCode 还要求 `providerId/modelId`，按第一个 `/` 分隔，两部分均非空且不含空白，须替换安装示例里的占位符。未使用的值不做模型格式校验。
-3. **修改后重装。** 账号、套餐、provider 或模型 ID 变化时，更新本机绑定并重跑安装即可。绑定文件由用户维护，安装器不会改写，文件不提交、不参与 manifest 校验。
+1. **显式键优先。** 绑定文件中存在同名键 `<key>` 时直接采用；即使自动匹配也能命中其他 provider，显式值仍优先。缺失的键进入 ZCode 自动匹配；自动匹配后仍缺失的键一次汇总报错。
+2. **再查选中的值。** 绑定值须非空，不得以 `local:` 开头或包含控制字符。ZCode 还要求 `providerId/modelId`，按第一个 `/` 分隔，两部分均非空且不含空白，须替换安装示例里的占位符。自动解析得到的值同样按此校验。未使用的值不做模型格式校验。
+3. **修改后重装。** 账号、套餐、provider 或模型 ID 变化时，更新本机绑定或 ZCode 配置后重跑安装即可。绑定文件由用户维护，安装器不会改写；自动解析结果只用于本次安装，不写回文件。绑定文件不提交、不参与 manifest 校验。
 
 多组安装会把绑定值写入角色描述和工作流清单。清单还会在模型标注前写明所选组，例如 `（group: b）（model: provider-b/GLM-5.4）`。避免在值中使用 `{{` 或 `<ZCODE_HOME>`、`<CODEX_HOME>`、`<GLOBAL_HOME>`、`$(ZCODE_HOME)` 等占位符，以免渲染时被拒绝或改写。
+
+### 自动匹配（ZCode）
+
+只在 ZCode 预设引用了 `local:<key>`，且绑定文件未提供该键时执行。按预设 `[zcode.bindings]` 的目标顺序匹配本机配置：
+
+- 先查 `<ZCODE_HOME>/v2/provider_config.json`：读取 `config.providerConfigRules.providerRules[]` 中每个 provider 的 `config.modelOrder`，其后 `config.personalModelIds`；规则未列出任何模型时，回退 `config.modelConfigRules.providerModelRules[]` 中同 `providerId` 且未禁用的模型。
+- 上述来源无匹配时再查 `<ZCODE_HOME>/v2/config.json` 的 `provider.<providerId>.models.<modelId>`，跳过 `enabled = false` 或带 `systemDisabledReason` 的 provider。
+- 每个目标命中多个候选时去重列出。唯一候选直接采用，并在安装输出中打印 `Auto-resolved model bindings:`；多个候选时，交互终端列出编号并要求选择（空输入取消），非交互报错并列出候选及设置显式绑定的文件路径；没有匹配时汇总未解析的键和目标 modelId。
+- 在同一来源内，目标按 `[zcode.bindings]` 顺序逐个尝试，命中即停止；该来源无匹配时才查下一个来源。配置文件无法解析时直接报错，不改用猜测。自动匹配只填充缺失的精确键，不生成 `_<label>` 变体组，也不验证模型是否可用。
+
+`<ZCODE_HOME>` 默认是 `~/.zcode`（Windows 为 `%USERPROFILE%\.zcode`），可由环境变量覆盖。
 
 ### 多 provider 变体
 
@@ -211,7 +228,9 @@ Codex 使用 `-SkipConfig` 或 `--skip-config` 时，`config.toml` 不参与安�
 | [`glm`](presets/glm/preset.toml) | ZCode | 7 | GLM-5.3-Flash 承担取证、预审和写入。常规写入默认 high，复杂或受保护写入使用 max。GLM-5.4 承担复审与修复、独立验收 |
 | [`ds`](presets/ds/preset.toml) | ZCode | 7 | 共用 `ds_flash`。取证与预审、写入、只读复审各两档，另设一个复审修复角色。常规写入和复审默认 high，复杂写入、深度复审和终审使用 max |
 
-每个内置预设只含表中宿主小节。新增模型方案时添加 `presets/<name>/` 并[更新 manifest](#manifest)，在预设描述中列出所需绑定键。若只增加同一逻辑模型的 provider，按[变体规则](#多-provider-变体)更新本地绑定即可。
+每个内置预设只含表中宿主小节。新增模型方案时添加 `presets/<name>/` 并[更新 manifest](#manifest)，在预设描述中列出所需绑定键，需要 ZCode 自动匹配时同时声明 `[zcode.bindings]`。若只增加同一逻辑模型的 provider，按[变体规则](#多-provider-变体)更新本地绑定即可。
+
+内置 ZCode 预设的自动匹配目标：`glm` 的 `glm_flash` 匹配 `GLM-5.3-Flash`，`glm_main` 依次尝试 `GLM-5.4`、`GLM-5.3`；`ds` 的 `ds_flash` 匹配 `deepseek-v4.1-flash`。显式绑定优先于这些目标。
 
 ZCode 内置只读角色可运行只读检索命令，写入和复审修复角色继承宿主工具。Codex 的只读角色声明 `read-only`。实际权限取决于宿主，见[翻译规则](#翻译规则)。
 

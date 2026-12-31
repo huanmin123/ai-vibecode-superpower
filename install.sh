@@ -366,7 +366,7 @@ skill_source_dir() {
 
 # ---- 预设（preset）解析与渲染 ----
 
-# 受限 TOML 表头解析：仅允许 [zcode]、[codex]、[[<host>.role]]；引号表头与未知表统一报错。
+# 受限 TOML 表头解析：仅允许 [zcode]、[codex]、[zcode.bindings]、[[<host>.role]]；引号表头与未知表统一报错。
 parse_preset_header() {
     ph_line=$1
     if ! ph_result=$(printf '%s\n' "$ph_line" | LC_ALL=C awk '
@@ -393,11 +393,13 @@ parse_preset_header() {
                         # [[<host>.role]]：必须数组形式且 host 为合法标识（ps1:106 数组正则）
                         if (header !~ /^[A-Za-z][A-Za-z0-9_-]*\.role$/) exit 1
                         sub(/\.role$/, "", header)
-                        print header; print 1; exit 0
+                        print header; print 1; print "role"; exit 0
                     }
+                    # [zcode.bindings]：仅 ZCode 预设可声明自动匹配目标。
+                    if (header == "zcode.bindings") { print "zcode"; print 0; print "bindings"; exit 0 }
                     # [<host>]：必须单括号形式且 host ∈ {zcode, codex}（ps1:111 白名单）
                     if (header != "zcode" && header != "codex") exit 1
-                    print header; print 0; exit 0
+                    print header; print 0; print "host"; exit 0
                 }
             }
             exit 1
@@ -407,6 +409,7 @@ parse_preset_header() {
     fi
     PH_HOST=$(printf '%s\n' "$ph_result" | LC_ALL=C sed -n '1p')
     PH_ISROLE=$(printf '%s\n' "$ph_result" | LC_ALL=C sed -n '2p')
+    PH_KIND=$(printf '%s\n' "$ph_result" | LC_ALL=C sed -n '3p')
 }
 
 # 基本标量解析：true/false（含类型标记）、裸词、带 \" \\ \n \t 转义的双引号字符串。
@@ -489,6 +492,7 @@ parse_preset_value() {
                 PSC=$((PSC+1))
                 parse_preset_scalar "$pv_item" "$pv_ctx item"
                 pset "PSE_${PSC}" "$PSV"
+                pset "PSE_B_${PSC}" "$PSB"
                 if [ "$PSC" -eq 1 ]; then pv_joined=$PSV; else pv_joined="$pv_joined, $PSV"; fi
             done
             PSV=$pv_joined
@@ -514,8 +518,14 @@ read_preset() {
     P_HOST_codex_SET=0
     P_HOST_zcode_MODEL_SET=0
     P_HOST_codex_MODEL_SET=0
+    P_BIND_COUNT=0
+    P_BIND_SEEN_zcode=
+    P_BIND_SEEN_codex=
+    P_BIND_TABLE_zcode_SET=0
+    P_BIND_TABLE_codex_SET=0
     rp_host=
     rp_role=
+    rp_in_bindings=0
 
     while IFS= read -r rp_line || [ -n "$rp_line" ]; do
         if [ "$rp_first" = 1 ]; then
@@ -529,10 +539,20 @@ read_preset() {
             '['*)
                 parse_preset_header "$rp_trim"
                 rp_host=$PH_HOST
+                if [ "$PH_KIND" = bindings ]; then
+                    if [ "$(pget "P_BIND_TABLE_${rp_host}_SET")" = 1 ]; then
+                        preset_fail "Repeated preset table: $rp_trim"
+                    fi
+                    pset "P_BIND_TABLE_${rp_host}_SET" 1
+                    rp_in_bindings=1
+                    rp_role=
+                    continue
+                fi
                 if [ "$(pget "P_HOST_${rp_host}_SET")" = 0 ]; then
                     pset "P_HOST_${rp_host}_SET" 1
                     P_SECTION_COUNT=$((P_SECTION_COUNT+1))
                 fi
+                rp_in_bindings=0
                 if [ "$PH_ISROLE" = 1 ]; then
                     P_ROLES=$((P_ROLES+1))
                     rp_role=$P_ROLES
@@ -562,6 +582,49 @@ read_preset() {
             parse_preset_scalar "$rp_value_raw" description
             P_DESC=$PSV
             P_DESC_SET=1
+        elif [ "$rp_in_bindings" = 1 ]; then
+            rp_seen=$(pget "P_BIND_SEEN_${rp_host}")
+            case " $rp_seen " in
+                *" $rp_key "*) preset_fail "Repeated preset binding key: $rp_host/$rp_key" ;;
+            esac
+            pset "P_BIND_SEEN_${rp_host}" "${rp_seen:+$rp_seen }$rp_key"
+            parse_preset_value "$rp_value_raw" "$rp_host.bindings/$rp_key"
+            if [ "$PS_IS_ARRAY" = 1 ]; then
+                if [ "$PSC" -eq 0 ]; then
+                    preset_fail "Preset binding target list is empty in [$rp_host.bindings]: $rp_key"
+                fi
+                rp_bind_count=$PSC
+            else
+                if [ "$PSB" = 1 ]; then
+                    preset_fail "Preset binding target must be a string in [$rp_host.bindings]: $rp_key"
+                fi
+                rp_bind_count=1
+            fi
+            P_BIND_COUNT=$((P_BIND_COUNT+1))
+            rp_bn=$P_BIND_COUNT
+            pset "P_BIND_${rp_bn}_HOST" "$rp_host"
+            pset "P_BIND_${rp_bn}_KEY" "$rp_key"
+            pset "P_BIND_${rp_bn}_COUNT" "$rp_bind_count"
+            if [ "$PS_IS_ARRAY" = 1 ]; then
+                rp_bj=1
+                while [ "$rp_bj" -le "$rp_bind_count" ]; do
+                    rp_bval=$(pget "PSE_${rp_bj}")
+                    rp_bbool=$(pget "PSE_B_${rp_bj}")
+                    if [ "$rp_bbool" = 1 ]; then
+                        preset_fail "Preset binding target must be a string in [$rp_host.bindings]: $rp_key"
+                    fi
+                    if [ -z "$rp_bval" ]; then
+                        preset_fail "Empty preset binding target in [$rp_host.bindings]: $rp_key"
+                    fi
+                    pset "P_BIND_${rp_bn}_V_${rp_bj}" "$rp_bval"
+                    rp_bj=$((rp_bj+1))
+                done
+            else
+                if [ -z "$PSV" ]; then
+                    preset_fail "Empty preset binding target in [$rp_host.bindings]: $rp_key"
+                fi
+                pset "P_BIND_${rp_bn}_V_1" "$PSV"
+            fi
         elif [ -z "$rp_role" ]; then
             if [ "$rp_key" != model ]; then preset_fail "Unsupported preset key in [$rp_host]: $rp_key"; fi
             if [ "$(pget "P_HOST_${rp_host}_MODEL_SET")" = 1 ]; then preset_fail "Repeated preset key: $rp_host/$rp_key"; fi
@@ -592,6 +655,14 @@ read_preset() {
 
     if [ "$P_DESC_SET" = 0 ]; then preset_fail "Preset description missing: $rp_file"; fi
     if [ "$P_SECTION_COUNT" = 0 ]; then preset_fail "Preset has no host section: $rp_file"; fi
+    rp_bi=1
+    while [ "$rp_bi" -le "$P_BIND_COUNT" ]; do
+        rp_bhost=$(pget "P_BIND_${rp_bi}_HOST")
+        if [ "$(pget "P_HOST_${rp_bhost}_SET")" != 1 ]; then
+            preset_fail "Preset binding table [$rp_bhost.bindings] requires [$rp_bhost] section: $rp_file"
+        fi
+        rp_bi=$((rp_bi+1))
+    done
 }
 
 # ---- 本地模型绑定：~/.ai-vibecode-superpower/model-bindings.toml（只读，不属于安装产物） ----
@@ -645,6 +716,8 @@ mb_find_binding() {
     MB_FOUND=0
     MB_FOUND_VALUE=
     MB_FOUND_LINE=
+    MB_FOUND_SOURCE=
+    MB_FOUND_AUTO=0
     mbf_idx=1
     while [ "$mbf_idx" -le "${MB_COUNT:-0}" ]; do
         if [ "$(pget "MB_KEY_${mbf_idx}")" = "$1" ]; then
@@ -652,6 +725,8 @@ mb_find_binding() {
             MB_FOUND_VALUE=$(pget "MB_VAL_${mbf_idx}"; printf X)
             MB_FOUND_VALUE=${MB_FOUND_VALUE%X}
             MB_FOUND_LINE=$(pget "MB_LINE_${mbf_idx}")
+            MB_FOUND_SOURCE=$(pget "MB_SOURCE_${mbf_idx}")
+            MB_FOUND_AUTO=$(pget "MB_AUTO_${mbf_idx}")
             return 0
         fi
         mbf_idx=$((mbf_idx+1))
@@ -729,8 +804,429 @@ read_model_bindings() {
             pset "MB_KEY_${MB_COUNT}" "$mb_key"
             pset "MB_VAL_${MB_COUNT}" "$PSV"
             pset "MB_LINE_${MB_COUNT}" "$mb_lineno"
+            pset "MB_SOURCE_${MB_COUNT}" "$mb_file:$mb_lineno"
+            pset "MB_AUTO_${MB_COUNT}" 0
         fi
     done < "$mb_file"
+}
+
+# 追加有效绑定（显式或自动解析）；source 用于校验错误定位。
+mb_add_binding() {
+    MB_COUNT=$((MB_COUNT+1))
+    pset "MB_KEY_${MB_COUNT}" "$1"
+    pset "MB_VAL_${MB_COUNT}" "$2"
+    pset "MB_LINE_${MB_COUNT}" 0
+    pset "MB_SOURCE_${MB_COUNT}" "$3"
+    pset "MB_AUTO_${MB_COUNT}" "$4"
+}
+
+# 读取预设 [zcode.bindings] 中某个 local key 的有序匹配目标（PBK_INDEX / PBK_COUNT）。
+get_preset_binding_targets() {
+    gpb_host=$1
+    gpb_key=$2
+    PBK_INDEX=0
+    PBK_COUNT=0
+    gpb_i=1
+    while [ "$gpb_i" -le "${P_BIND_COUNT:-0}" ]; do
+        if [ "$(pget "P_BIND_${gpb_i}_HOST")" = "$gpb_host" ] &&
+           [ "$(pget "P_BIND_${gpb_i}_KEY")" = "$gpb_key" ]; then
+            PBK_INDEX=$gpb_i
+            PBK_COUNT=$(pget "P_BIND_${gpb_i}_COUNT")
+            return 0
+        fi
+        gpb_i=$((gpb_i+1))
+    done
+    return 0
+}
+
+# 从 ZCode 本机 JSON 配置提取 providerId/modelId 候选，不读取或输出其他字段。
+# mode=provider_config 读取 providerConfigRules.providerRules（modelOrder 优先，personalModelIds 其次，
+# 规则未列出模型时回退 modelConfigRules.providerModelRules）；mode=config 读取 config.json 的 provider/models。
+zcode_extract_candidates() {
+    zec_file=$1
+    zec_mode=$2
+    zec_out=$3
+    zec_paths=$render_dir/zcode-json-paths.tsv
+    zec_err=$render_dir/zcode-json-error.txt
+    : > "$zec_paths"
+    : > "$zec_err"
+    if ! JSON_FILE=$zec_file EXTRACT_MODE=$zec_mode LC_ALL=C awk '
+        function fail(msg) {
+            print msg > "/dev/stderr"
+            exit 1
+        }
+        function skip_ws(   c) {
+            while (pos <= n) {
+                c = substr(src, pos, 1)
+                if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
+                else break
+            }
+        }
+        function parse_string(   c, e, out, hex, code, i, ch, v) {
+            if (substr(src, pos, 1) != "\"") fail("expected string at offset " pos)
+            pos++
+            out = ""
+            while (pos <= n) {
+                c = substr(src, pos, 1)
+                if (c == "\\") {
+                    pos++
+                    if (pos > n) fail("unterminated escape")
+                    e = substr(src, pos, 1)
+                    if (e == "\"") out = out "\""
+                    else if (e == "\\") out = out "\\"
+                    else if (e == "/") out = out "/"
+                    else if (e == "b") out = out sprintf("%c", 8)
+                    else if (e == "f") out = out sprintf("%c", 12)
+                    else if (e == "n") out = out "\n"
+                    else if (e == "r") out = out "\r"
+                    else if (e == "t") out = out "\t"
+                    else if (e == "u") {
+                        hex = substr(src, pos + 1, 4)
+                        if (length(hex) != 4 || hex !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail("bad unicode escape")
+                        pos += 4
+                        code = 0
+                        for (i = 1; i <= 4; i++) {
+                            ch = tolower(substr(hex, i, 1))
+                            v = index("0123456789abcdef", ch)
+                            code = code * 16 + (v - 1)
+                        }
+                        if (code < 128) out = out sprintf("%c", code)
+                        else out = out "?"
+                    } else fail("unsupported escape: " e)
+                    pos++
+                } else if (c == "\"") {
+                    pos++
+                    return out
+                } else {
+                    out = out c
+                    pos++
+                }
+            }
+            fail("unterminated string")
+        }
+        function sanitize(value) {
+            gsub(/\t/, " ", value)
+            gsub(/\r/, " ", value)
+            gsub(/\n/, " ", value)
+            return value
+        }
+        # 只输出提取候选需要的 JSON 路径，避免把无关配置值（含凭据）写入临时文件。
+        function wanted(kind, path,   m, p) {
+            m = split(path, p, US)
+            if (extract_mode == "provider_config") {
+                if (kind == "S" && m == 5 && p[1] == "config" && p[2] == "providerConfigRules" && p[3] == "providerRules" && p[5] == "providerId") return 1
+                if (kind == "S" && m == 7 && p[1] == "config" && p[2] == "providerConfigRules" && p[3] == "providerRules" && p[5] == "config" && (p[6] == "modelOrder" || p[6] == "personalModelIds")) return 1
+                if (kind == "S" && m == 5 && p[1] == "config" && p[2] == "modelConfigRules" && p[3] == "providerModelRules" && (p[5] == "providerId" || p[5] == "modelId")) return 1
+                if (kind == "V" && m == 7 && p[1] == "config" && p[2] == "modelConfigRules" && p[3] == "providerModelRules" && p[5] == "config" && p[6] == "enabled") return 1
+                return 0
+            }
+            if (extract_mode == "config") {
+                if (kind == "K" && m == 2 && p[1] == "provider") return 1
+                if (kind == "K" && m == 4 && p[1] == "provider" && p[3] == "models") return 1
+                if (kind == "V" && m == 3 && p[1] == "provider" && p[3] == "enabled") return 1
+                if ((kind == "S" || kind == "V") && m == 3 && p[1] == "provider" && p[3] == "systemDisabledReason") return 1
+            }
+            return 0
+        }
+        function emit_string(path, value) {
+            if (!wanted("S", path)) return
+            print "S\t" sanitize(path) "\t" sanitize(value)
+        }
+        function emit_key(path) {
+            if (!wanted("K", path)) return
+            print "K\t" sanitize(path)
+        }
+        function parse_value(path,   c, start, lit, v) {
+            skip_ws()
+            c = substr(src, pos, 1)
+            if (c == "{") { parse_object(path); return }
+            if (c == "[") { parse_array(path); return }
+            if (c == "\"") { v = parse_string(); emit_string(path, v); return }
+            start = pos
+            while (pos <= n) {
+                c = substr(src, pos, 1)
+                if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+                pos++
+            }
+            lit = substr(src, start, pos - start)
+            if (lit == "") fail("expected value at offset " pos)
+            if (wanted("V", path)) print "V\t" sanitize(path) "\t" sanitize(lit)
+        }
+        function parse_object(path,   key, child, c) {
+            pos++
+            skip_ws()
+            if (substr(src, pos, 1) == "}") { pos++; return }
+            while (1) {
+                skip_ws()
+                key = parse_string()
+                child = (path == "" ? key : path US key)
+                emit_key(child)
+                skip_ws()
+                if (substr(src, pos, 1) != ":") fail("expected colon at offset " pos)
+                pos++
+                parse_value(child)
+                skip_ws()
+                c = substr(src, pos, 1)
+                if (c == ",") { pos++; continue }
+                if (c == "}") { pos++; return }
+                fail("expected comma or closing brace at offset " pos)
+            }
+        }
+        function parse_array(path,   idx, c, child) {
+            pos++
+            skip_ws()
+            if (substr(src, pos, 1) == "]") { pos++; return }
+            idx = 0
+            while (1) {
+                child = path US "[" idx "]"
+                parse_value(child)
+                idx++
+                skip_ws()
+                c = substr(src, pos, 1)
+                if (c == ",") { pos++; continue }
+                if (c == "]") { pos++; return }
+                fail("expected comma or closing bracket at offset " pos)
+            }
+        }
+        BEGIN {
+            US = sprintf("%c", 31)
+            extract_mode = ENVIRON["EXTRACT_MODE"]
+            file = ENVIRON["JSON_FILE"]
+            count = 0
+            while ((getline line < file) > 0) {
+                if (count == 0) sub(/^\357\273\277/, "", line)
+                src = (count == 0 ? line : src "\n" line)
+                count++
+            }
+            close(file)
+            if (count == 0) fail("empty JSON")
+            n = length(src)
+            pos = 1
+            parse_value("")
+            skip_ws()
+            if (pos <= n) fail("trailing data at offset " pos)
+        }
+    ' > "$zec_paths" 2> "$zec_err"; then
+        zec_msg=$(sed -n '1p' "$zec_err")
+        [ -n "$zec_msg" ] || zec_msg='invalid JSON'
+        die "Could not parse ZCode provider config: $zec_file: $zec_msg"
+    fi
+    if ! LC_ALL=C awk -v mode="$zec_mode" '
+        BEGIN { US = sprintf("%c", 31); FS = "\t" }
+        $1 == "S" || $1 == "V" || $1 == "K" {
+            path = $2
+            val = $3
+            m = split(path, p, US)
+            if (mode == "provider_config") {
+                if ($1 == "S" && m == 5 && p[1] == "config" && p[2] == "providerConfigRules" && p[3] == "providerRules" && p[5] == "providerId") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    pr_pid[idx] = val
+                    if (idx + 0 > pr_max) pr_max = idx + 0
+                } else if ($1 == "S" && m == 7 && p[1] == "config" && p[2] == "providerConfigRules" && p[3] == "providerRules" && p[5] == "config" && p[6] == "modelOrder") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    j = p[7]; gsub(/^\[|\]$/, "", j)
+                    pr_models[idx, "o", j + 0] = val
+                    if (j + 0 > pr_om[idx]) pr_om[idx] = j + 0
+                } else if ($1 == "S" && m == 7 && p[1] == "config" && p[2] == "providerConfigRules" && p[3] == "providerRules" && p[5] == "config" && p[6] == "personalModelIds") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    j = p[7]; gsub(/^\[|\]$/, "", j)
+                    pr_models[idx, "p", j + 0] = val
+                    if (j + 0 > pr_pm[idx]) pr_pm[idx] = j + 0
+                } else if ($1 == "S" && m == 5 && p[1] == "config" && p[2] == "modelConfigRules" && p[3] == "providerModelRules" && p[5] == "providerId") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    mc_pid[idx] = val
+                    if (idx + 0 > mc_max) mc_max = idx + 0
+                } else if ($1 == "S" && m == 5 && p[1] == "config" && p[2] == "modelConfigRules" && p[3] == "providerModelRules" && p[5] == "modelId") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    mc_mid[idx] = val
+                } else if ($1 == "V" && m == 7 && p[1] == "config" && p[2] == "modelConfigRules" && p[3] == "providerModelRules" && p[5] == "config" && p[6] == "enabled") {
+                    idx = p[4]; gsub(/^\[|\]$/, "", idx)
+                    mc_enabled[idx] = val
+                }
+            } else if (mode == "config") {
+                if ($1 == "K" && m == 2 && p[1] == "provider") {
+                    if (!(p[2] in cfg_seen)) { cfg_seen[p[2]] = 1; cfg_order[++cfg_np] = p[2] }
+                } else if ($1 == "K" && m == 4 && p[1] == "provider" && p[3] == "models") {
+                    pid = p[2]; mid = p[4]
+                    if (!((pid, mid) in cfg_mseen)) { cfg_mseen[pid, mid] = 1; cfg_models[pid, ++cfg_mc[pid]] = mid }
+                } else if ($1 == "V" && m == 3 && p[1] == "provider" && p[3] == "enabled" && val == "false") {
+                    cfg_disabled[p[2]] = 1
+                } else if (($1 == "S" || $1 == "V") && m == 3 && p[1] == "provider" && p[3] == "systemDisabledReason" && val != "" && val != "null") {
+                    cfg_disabled[p[2]] = 1
+                }
+            }
+        }
+        END {
+            if (mode == "provider_config") {
+                for (i = 0; i <= pr_max; i++) {
+                    pid = pr_pid[i]
+                    if (pid == "") continue
+                    delete seen
+                    delete models
+                    k = 0
+                    for (j = 0; j <= pr_om[i]; j++) {
+                        mid = pr_models[i, "o", j]
+                        if (mid != "" && !(mid in seen)) { seen[mid] = 1; models[++k] = mid }
+                    }
+                    for (j = 0; j <= pr_pm[i]; j++) {
+                        mid = pr_models[i, "p", j]
+                        if (mid != "" && !(mid in seen)) { seen[mid] = 1; models[++k] = mid }
+                    }
+                    if (k == 0) {
+                        for (t = 0; t <= mc_max; t++) {
+                            if (mc_pid[t] == pid && mc_mid[t] != "" && mc_enabled[t] != "false" && !(mc_mid[t] in seen)) {
+                                seen[mc_mid[t]] = 1; models[++k] = mc_mid[t]
+                            }
+                        }
+                    }
+                    for (j = 1; j <= k; j++) print pid "\t" models[j]
+                }
+            } else if (mode == "config") {
+                for (i = 1; i <= cfg_np; i++) {
+                    pid = cfg_order[i]
+                    if (pid in cfg_disabled) continue
+                    for (j = 1; j <= cfg_mc[pid]; j++) print pid "\t" cfg_models[pid, j]
+                }
+            }
+        }
+    ' "$zec_paths" > "$zec_out"; then
+        die "Could not read ZCode provider config: $zec_file"
+    fi
+    rm -f -- "$zec_paths" "$zec_err"
+}
+
+# 在候选 TSV 中按预设顺序匹配目标 modelId（大小写不敏感、精确匹配）；结果放 ZSC_*。
+zcode_search_candidates() {
+    zsc_file=$1
+    ZSC_FOUND=0
+    ZSC_MATCHES=
+    ZSC_TARGET=
+    ZSC_COUNT=0
+    zsc_i=1
+    while [ "$zsc_i" -le "$PBK_COUNT" ]; do
+        zsc_target=$(pget "P_BIND_${PBK_INDEX}_V_${zsc_i}")
+        zsc_matches=$(LC_ALL=C awk -F '\t' -v target="$zsc_target" '
+            BEGIN { tl = tolower(target) }
+            tolower($2) == tl {
+                pair = $1 "/" $2
+                if (!(pair in seen)) { seen[pair] = 1; print pair }
+            }
+        ' "$zsc_file")
+        if [ -n "$zsc_matches" ]; then
+            ZSC_FOUND=1
+            ZSC_MATCHES=$zsc_matches
+            ZSC_TARGET=$zsc_target
+            ZSC_COUNT=$(printf '%s\n' "$zsc_matches" | LC_ALL=C awk 'END { print NR }')
+            return 0
+        fi
+        zsc_i=$((zsc_i+1))
+    done
+    return 0
+}
+
+# 为缺失的 local:<key> 从 ZCode 本机 provider 配置解析实际 providerId/modelId。
+# 显式绑定文件优先；交互环境多候选时询问，非交互报错，不猜测；结果不写回绑定文件。
+AUTO_RESOLVE_NOTES=
+auto_resolve_model_bindings() {
+    arm_keys=$1
+    AUTO_RESOLVE_NOTES=
+    [ "$rmb_host" = zcode ] || return 0
+    arm_primary=$client_home/v2/provider_config.json
+    arm_secondary=$client_home/v2/config.json
+    arm_primary_loaded=0
+    arm_secondary_loaded=0
+    arm_notices=
+    arm_unresolved=
+    for arm_key in $arm_keys; do
+        get_preset_binding_targets "$rmb_host" "$arm_key"
+        if [ "$PBK_COUNT" -eq 0 ]; then
+            arm_unresolved="${arm_unresolved:+$arm_unresolved; }$arm_key (no [zcode.bindings] match target)"
+            continue
+        fi
+        ZSC_FOUND=0
+        arm_source_used=
+        if [ -f "$arm_primary" ]; then
+            if [ "$arm_primary_loaded" = 0 ]; then
+                zcode_extract_candidates "$arm_primary" provider_config "$render_dir/zcode-provider-config-candidates.tsv"
+                arm_primary_loaded=1
+            fi
+            zcode_search_candidates "$render_dir/zcode-provider-config-candidates.tsv"
+            if [ "$ZSC_FOUND" = 1 ]; then arm_source_used=$arm_primary; fi
+        fi
+        if [ "$ZSC_FOUND" = 0 ] && [ -f "$arm_secondary" ]; then
+            if [ "$arm_secondary_loaded" = 0 ]; then
+                zcode_extract_candidates "$arm_secondary" config "$render_dir/zcode-config-candidates.tsv"
+                arm_secondary_loaded=1
+            fi
+            zcode_search_candidates "$render_dir/zcode-config-candidates.tsv"
+            if [ "$ZSC_FOUND" = 1 ]; then arm_source_used=$arm_secondary; fi
+        fi
+        if [ "$ZSC_FOUND" = 0 ]; then
+            arm_targets_display=
+            arm_ti=1
+            while [ "$arm_ti" -le "$PBK_COUNT" ]; do
+                arm_tv=$(pget "P_BIND_${PBK_INDEX}_V_${arm_ti}")
+                arm_targets_display="${arm_targets_display:+$arm_targets_display, }$arm_tv"
+                arm_ti=$((arm_ti+1))
+            done
+            arm_unresolved="${arm_unresolved:+$arm_unresolved; }$arm_key (no configured ZCode provider matches: $arm_targets_display)"
+            continue
+        fi
+        arm_sel_value=
+        if [ "$ZSC_COUNT" -eq 1 ]; then
+            arm_sel_value=$ZSC_MATCHES
+        elif [ -t 0 ]; then
+            printf "Multiple ZCode providers match model binding '%s' (model '%s'):\n" "$arm_key" "$ZSC_TARGET"
+            arm_ci=1
+            while [ "$arm_ci" -le "$ZSC_COUNT" ]; do
+                arm_pair=$(printf '%s\n' "$ZSC_MATCHES" | LC_ALL=C awk -v n="$arm_ci" 'NR == n { print }')
+                printf '  %s) %s\n' "$arm_ci" "$arm_pair"
+                arm_ci=$((arm_ci+1))
+            done
+            while :; do
+                printf 'Select provider for %s (number, empty = cancel): ' "$arm_key"
+                if ! IFS= read -r arm_choice; then arm_choice=; fi
+                case "$arm_choice" in
+                    '') die "No provider selected for model binding '$arm_key' in $rmb_file [$rmb_host]" ;;
+                    *[!0-9]*) printf 'Invalid selection: %s\n' "$arm_choice"; continue ;;
+                esac
+                arm_choice_orig=$arm_choice
+                while [ "${arm_choice#0}" != "$arm_choice" ]; do arm_choice=${arm_choice#0}; done
+                if [ -z "$arm_choice" ] || [ "${#arm_choice}" -gt 4 ] ||
+                   [ "$arm_choice" -lt 1 ] || [ "$arm_choice" -gt "$ZSC_COUNT" ]; then
+                    printf 'Invalid selection: %s\n' "$arm_choice_orig"
+                    continue
+                fi
+                arm_sel_value=$(printf '%s\n' "$ZSC_MATCHES" | LC_ALL=C awk -v n="$arm_choice" 'NR == n { print }')
+                break
+            done
+        else
+            arm_msg="Multiple ZCode providers match model binding '$arm_key' (model '$ZSC_TARGET'):"
+            arm_ci=1
+            while [ "$arm_ci" -le "$ZSC_COUNT" ]; do
+                arm_pair=$(printf '%s\n' "$ZSC_MATCHES" | LC_ALL=C awk -v n="$arm_ci" 'NR == n { print }')
+                arm_msg="$arm_msg
+  - $arm_pair"
+                arm_ci=$((arm_ci+1))
+            done
+            arm_msg="$arm_msg
+Set $arm_key explicitly in $rmb_file [$rmb_host] and rerun."
+            die "$arm_msg"
+        fi
+        arm_auto_source="$arm_source_used (auto-detected)"
+        validate_model_binding_value "$rmb_host" "$arm_sel_value" "$arm_auto_source ($rmb_host/$arm_key)"
+        mb_add_binding "$arm_key" "$arm_sel_value" "$arm_auto_source" 1
+        if [ -z "$arm_notices" ]; then
+            arm_notices="  $arm_key -> $arm_sel_value (from $arm_source_used)"
+        else
+            arm_notices="$arm_notices
+  $arm_key -> $arm_sel_value (from $arm_source_used)"
+        fi
+    done
+    if [ -n "$arm_notices" ]; then
+        printf 'Auto-resolved model bindings:\n%s\n' "$arm_notices"
+    fi
+    AUTO_RESOLVE_NOTES=$arm_unresolved
 }
 
 # 选择角色覆盖值或宿主默认值；哨兵保留命令替换末尾的换行供校验。
@@ -775,6 +1271,17 @@ resolve_model_bindings() {
         fi
         rmb_role=$((rmb_role+1))
     done
+    rmb_bi=1
+    while [ "$rmb_bi" -le "${P_BIND_COUNT:-0}" ]; do
+        if [ "$(pget "P_BIND_${rmb_bi}_HOST")" = "$rmb_host" ]; then
+            rmb_bkey=$(pget "P_BIND_${rmb_bi}_KEY")
+            case " $rmb_required " in
+                *" $rmb_bkey "*) ;;
+                *) die "Preset binding match [$rmb_host/$rmb_bkey] references no local:$rmb_bkey role in $preset_file" ;;
+            esac
+        fi
+        rmb_bi=$((rmb_bi+1))
+    done
     [ -n "$rmb_required" ] || return 0
     rmb_key_list=
     for rmb_key in $rmb_required; do
@@ -783,18 +1290,47 @@ resolve_model_bindings() {
     if [ -z "$rmb_file" ]; then
         die "Cannot resolve model bindings file: HOME is not set (required keys in [$rmb_host]: $rmb_key_list)"
     fi
-    if [ ! -f "$rmb_file" ]; then
-        die "Model bindings file not found: $rmb_file (required keys in [$rmb_host]: $rmb_key_list)"
+    rmb_file_exists=0
+    if [ -f "$rmb_file" ]; then
+        rmb_file_exists=1
+        read_model_bindings "$rmb_file" "$rmb_host"
+    else
+        MB_COUNT=0
+        if [ "$rmb_host" != zcode ]; then
+            die "Model bindings file not found: $rmb_file (required keys in [$rmb_host]: $rmb_key_list)"
+        fi
     fi
-    read_model_bindings "$rmb_file" "$rmb_host"
+    rmb_missing_list=
     rmb_missing=
     for rmb_key in $rmb_required; do
         if ! mb_find_binding "$rmb_key"; then
+            rmb_missing_list="${rmb_missing_list:+$rmb_missing_list }$rmb_key"
             rmb_missing="${rmb_missing:+$rmb_missing, }$rmb_key"
         fi
     done
-    if [ -n "$rmb_missing" ]; then
-        die "Missing model binding keys in $rmb_file [$rmb_host]: $rmb_missing"
+    if [ -n "$rmb_missing_list" ]; then
+        if [ "$rmb_host" = zcode ]; then
+            auto_resolve_model_bindings "$rmb_missing_list"
+        else
+            AUTO_RESOLVE_NOTES=
+        fi
+        rmb_missing_list=
+        rmb_missing=
+        for rmb_key in $rmb_required; do
+            if ! mb_find_binding "$rmb_key"; then
+                rmb_missing_list="${rmb_missing_list:+$rmb_missing_list }$rmb_key"
+                rmb_missing="${rmb_missing:+$rmb_missing, }$rmb_key"
+            fi
+        done
+        if [ -n "$rmb_missing" ]; then
+            if [ "$rmb_file_exists" = 1 ]; then
+                if [ "$rmb_host" = zcode ]; then
+                    die "Missing model binding keys in $rmb_file [$rmb_host]: $rmb_missing; ZCode auto-discovery could not resolve: $AUTO_RESOLVE_NOTES"
+                fi
+                die "Missing model binding keys in $rmb_file [$rmb_host]: $rmb_missing"
+            fi
+            die "Model bindings file not found: $rmb_file (required keys in [$rmb_host]: $rmb_key_list); ZCode auto-discovery could not resolve: $AUTO_RESOLVE_NOTES"
+        fi
     fi
     collect_model_variants
     select_model_variants
@@ -812,7 +1348,7 @@ resolve_model_bindings() {
                     fi
                     # 只校验被选中组：默认组未选中时其角色不渲染，值仅用于副本标注。
                     if [ -z "$SEL_LABELS" ] || [ "$SEL_DEFAULT" = 1 ]; then
-                        validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/$rmb_bind_key)"
+                        validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$MB_FOUND_SOURCE ($rmb_host/$rmb_bind_key)"
                     fi
                     pset "P_R${rmb_role}_model" "$MB_FOUND_VALUE"
                     pset "P_R${rmb_role}_SET_model" 1
@@ -1022,7 +1558,7 @@ select_model_variants() {
             if ! mb_find_binding "$smv_key"; then
                 die "Missing model binding key in $rmb_file [$rmb_host]: $smv_key"
             fi
-            validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/$smv_key)"
+            validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$MB_FOUND_SOURCE ($rmb_host/$smv_key)"
             printf '%s\t%s\t%s\n' "$smv_key" "" "$MB_FOUND_VALUE" >> "$render_dir/all-bindings.tsv"
         done
     fi
@@ -1031,7 +1567,7 @@ select_model_variants() {
             if ! mb_find_binding "${smv_key}_${smv_label}"; then
                 die "Missing model binding key in $rmb_file [$rmb_host]: ${smv_key}_${smv_label}"
             fi
-            validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/${smv_key}_${smv_label})"
+            validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$MB_FOUND_SOURCE ($rmb_host/${smv_key}_${smv_label})"
             printf '%s\t%s\t%s\n' "$smv_key" "$smv_label" "$MB_FOUND_VALUE" >> "$render_dir/variants.tsv"
             printf '%s\t%s\t%s\n' "$smv_key" "$smv_label" "$MB_FOUND_VALUE" >> "$render_dir/all-bindings.tsv"
         done
